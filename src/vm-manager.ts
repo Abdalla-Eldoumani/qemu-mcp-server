@@ -3,7 +3,7 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { QmpClient } from "./qmp/client.js";
-import { type VmConfig, type VmInstance, type VmState, ARCH_CONFIG } from "./types.js";
+import { type VmConfig, type VmInstance, ARCH_CONFIG } from "./types.js";
 import { generateVmId } from "./utils/id.js";
 import { TempManager } from "./utils/temp.js";
 import * as logger from "./utils/logger.js";
@@ -19,15 +19,19 @@ export function checkQemuAvailable(): { available: string[]; missing: string[] }
     const binary = config.qemuBinaryDir
       ? path.join(config.qemuBinaryDir, info.binary)
       : info.binary;
-    try {
-      execFileSync(binary, ["--version"], { stdio: "ignore" });
-      available.push(arch);
-    } catch {
-      missing.push(arch);
-    }
+    (hasQemu(binary) ? available : missing).push(arch);
   }
 
   return { available, missing };
+}
+
+function hasQemu(binary: string): boolean {
+  try {
+    execFileSync(binary, ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // How long to wait between QMP socket connection retries.
@@ -85,11 +89,11 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const serverConfig = getConfig();
+    const { maxVms, qemuBinaryDir, consoleBufferLines } = getConfig();
 
-    if (this.vms.size >= serverConfig.maxVms) {
+    if (this.vms.size >= maxVms) {
       throw new Error(
-        `Cannot create VM. Already at the maximum of ${serverConfig.maxVms} VMs. ` +
+        `Cannot create VM. Already at the maximum of ${maxVms} VMs. ` +
           `Destroy an existing VM first.`
       );
     }
@@ -97,13 +101,11 @@ export class VmManager {
     const archConfig = ARCH_CONFIG[config.arch];
 
     // Build the QEMU binary path and verify it exists.
-    const binary = serverConfig.qemuBinaryDir
-      ? path.join(serverConfig.qemuBinaryDir, archConfig.binary)
+    const binary = qemuBinaryDir
+      ? path.join(qemuBinaryDir, archConfig.binary)
       : archConfig.binary;
 
-    try {
-      execFileSync(binary, ["--version"], { stdio: "ignore" });
-    } catch {
+    if (!hasQemu(binary)) {
       throw new Error(
         `QEMU binary "${binary}" not found. Install qemu-system-${config.arch} and make sure it is on your PATH.`
       );
@@ -165,7 +167,7 @@ export class VmManager {
       for (const line of lines) {
         if (line.length === 0) continue;
         instance.consoleBuffer.push(line);
-        while (instance.consoleBuffer.length > serverConfig.consoleBufferLines) {
+        while (instance.consoleBuffer.length > consoleBufferLines) {
           instance.consoleBuffer.shift();
         }
       }
