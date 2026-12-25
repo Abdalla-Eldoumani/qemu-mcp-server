@@ -2,8 +2,10 @@
 
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { QmpClient } from "./qmp/client.js";
 import { type VmConfig, type VmInstance, ARCH_CONFIG } from "./types.js";
+import { cleanRow, MAX_ROW_LENGTH } from "./utils/console.js";
 import { generateVmId } from "./utils/id.js";
 import { TempManager } from "./utils/temp.js";
 import * as logger from "./utils/logger.js";
@@ -89,7 +91,7 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const { maxVms, qemuBinaryDir, qmpTimeoutMs, consoleBufferLines } = getConfig();
+    const { maxVms, qemuBinaryDir, qmpTimeoutMs } = getConfig();
 
     if (this.vms.size >= maxVms) {
       throw new Error(
@@ -148,6 +150,9 @@ export class VmManager {
       qmpSocketPath: socketPath,
       createdAt: new Date(),
       consoleBuffer: [],
+      consoleTail: "",
+      consoleDropped: 0,
+      inputRow: 0,
     };
     this.vms.set(vmId, instance);
 
@@ -161,17 +166,7 @@ export class VmManager {
     this.processes.set(vmId, proc);
     instance.pid = proc.pid ?? 0;
 
-    // Capture stdout into the console ring buffer.
-    proc.stdout?.on("data", (chunk: Buffer) => {
-      const lines = chunk.toString().split("\n");
-      for (const line of lines) {
-        if (line.length === 0) continue;
-        instance.consoleBuffer.push(line);
-        while (instance.consoleBuffer.length > consoleBufferLines) {
-          instance.consoleBuffer.shift();
-        }
-      }
-    });
+    this.captureConsole(instance, proc);
 
     // Log stderr output from QEMU.
     proc.stderr?.on("data", (chunk: Buffer) => {
@@ -211,6 +206,29 @@ export class VmManager {
     logger.info("VM created and running.", { vmId, pid: instance.pid });
 
     return instance;
+  }
+
+  // Put the guest's serial output together into whole rows.
+  private captureConsole(vm: VmInstance, proc: ChildProcess): void {
+    const { consoleBufferLines } = getConfig();
+    const decoder = new StringDecoder("utf8");
+
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      // A read can stop anywhere in a row, so the unfinished end waits for the next one.
+      const rows = (vm.consoleTail + decoder.write(chunk)).split("\n");
+      vm.consoleTail = rows.pop() ?? "";
+      while (vm.consoleTail.length > MAX_ROW_LENGTH) {
+        rows.push(vm.consoleTail.slice(0, MAX_ROW_LENGTH));
+        vm.consoleTail = vm.consoleTail.slice(MAX_ROW_LENGTH);
+      }
+
+      vm.consoleBuffer.push(...rows.map(cleanRow).filter((row) => row !== ""));
+      const extra = vm.consoleBuffer.length - consoleBufferLines;
+      if (extra > 0) {
+        vm.consoleBuffer.splice(0, extra);
+        vm.consoleDropped += extra;
+      }
+    });
   }
 
   // Retry connecting the QMP client until the socket is ready.
@@ -341,11 +359,12 @@ export class VmManager {
     logger.info("VM shutdown requested.", { vmId });
   }
 
-  // Return the last N lines from the console buffer.
+  // Return the last N rows of the console. A prompt has no newline yet, so the unfinished row counts too.
   getConsoleOutput(vmId: string, lines?: number): string[] {
     const vm = this.requireVm(vmId);
-    const count = lines ?? vm.consoleBuffer.length;
-    return vm.consoleBuffer.slice(-count);
+    const tail = cleanRow(vm.consoleTail);
+    const rows = tail ? [...vm.consoleBuffer, tail] : vm.consoleBuffer;
+    return rows.slice(-(lines ?? rows.length));
   }
 
   // Write text to the VM's serial console stdin.
