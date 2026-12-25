@@ -48,4 +48,7 @@ export interface VmInstance {
   qmpSocketPath: string;
   createdAt: Date;
   consoleBuffer: string[];
+  consoleTail: string; // the row the guest hasn't finished yet
+  consoleDropped: number; // rows that no longer fit in the buffer
+  inputRow: number; // first row printed after the last input
 }
