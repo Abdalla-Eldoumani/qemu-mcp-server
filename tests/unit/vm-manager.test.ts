@@ -344,12 +344,22 @@ describe("VmManager", () => {
   });
 
   describe("shutdownVm", () => {
-    it("should send QMP system_powerdown and update state", async () => {
+    it("should send QMP system_powerdown and leave the state to the guest", async () => {
       const vm = await manager.createVm(DEFAULT_CONFIG);
       await manager.shutdownVm(vm.id);
 
       expect(mockQmpExecute).toHaveBeenCalledWith("system_powerdown");
+      expect(manager.getVm(vm.id).state).toBe("running");
+
+      exitWith(mockProcess, 0);
       expect(manager.getVm(vm.id).state).toBe("shutdown");
+    });
+
+    it("should call a VM that ended any other way crashed", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      exitWith(mockProcess, null, "SIGSEGV");
+
+      expect(manager.getVm(vm.id).state).toBe("crashed");
     });
   });
 
@@ -410,6 +420,28 @@ describe("VmManager", () => {
 
       const rows = manager.getConsoleOutput(vm.id);
       expect(rows.map((row) => row.length)).toEqual([4096, 4096, 1808]);
+    });
+  });
+
+  describe("findOnConsole", () => {
+    it("should only look at what was printed since the last input", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      const print = (text: string) => mockProcess.stdout?.emit("data", Buffer.from(text));
+
+      print("boot\n$ ");
+      expect(manager.findOnConsole(vm.id, "$ ")).toBe(1);
+
+      manager.sendConsoleInput(vm.id, "ls\n");
+      expect(manager.findOnConsole(vm.id, "$ ")).toBe(-1);
+
+      print("ls\nnotes.txt\n$ ");
+      expect(manager.findOnConsole(vm.id, "notes")).toBe(2);
+      expect(manager.findOnConsole(vm.id, "$ ")).toBe(3);
+
+      // The buffer holds 100 rows here, so the ones before the input are gone.
+      manager.sendConsoleInput(vm.id, "count\n");
+      print("count\n" + "tick\n".repeat(150) + "$ ");
+      expect(manager.findOnConsole(vm.id, "$ ")).toBe(100);
     });
   });
 
