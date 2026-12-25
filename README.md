@@ -2,9 +2,9 @@
 
 qemu-mcp-server lets an AI assistant run virtual machines. It can boot one, type on its console, pause it, read what's in it, and put it back the way it was a minute ago.
 
-![The assistant's calls on the left, the VM's console on the right. A kernel boots to its prompt, gets paused so its registers can be read, and has a snapshot taken. A file is made. Loading the snapshot makes the file disappear.](docs/aeos.gif)
+![The assistant's calls on the left, the VM's console on the right. A kernel boots to its prompt, gets paused so its registers can be read, and has a snapshot taken. A file is made. Loading the snapshot makes the file disappear. At the end a second VM shows the kernel's desktop.](docs/aeos.gif)
 
-The kernel in the recording is [AEOS](https://github.com/Abdalla-Eldoumani/aeos), which I also wrote. It's one real run. I only added the pauses between calls so you can read them.
+The kernel in the recording is [AEOS](https://github.com/Abdalla-Eldoumani/aeos), which I also wrote. It's one real run. I added pauses between the calls so you can read them, and cut the few seconds the second VM needs to draw its desktop.
 
 ## Try it
 
