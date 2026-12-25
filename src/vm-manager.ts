@@ -86,9 +86,9 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const { maxVms, qemuBinaryDir, qmpTimeoutMs } = getConfig();
+    const { maxVms, qemuBinaryDir } = getConfig();
 
-    if (this.vms.size >= maxVms) {
+    if (this.listVms().filter((vm) => !hasStopped(vm)).length >= maxVms) {
       throw new Error(
         `Cannot create VM. Already at the maximum of ${maxVms} VMs. ` +
           `Destroy an existing VM first.`
@@ -108,9 +108,22 @@ export class VmManager {
       );
     }
 
+    // Tracked before the first await, so calls that arrive together see each other's VMs.
     const vmId = generateVmId();
-    await this.tempManager.createVmDir(vmId);
     const socketPath = this.tempManager.getSocketPath(vmId);
+    const instance: VmInstance = {
+      id: vmId,
+      config,
+      state: "creating",
+      pid: 0,
+      qmpSocketPath: socketPath,
+      createdAt: new Date(),
+      consoleBuffer: [],
+      consoleTail: "",
+      consoleDropped: 0,
+      inputRow: 0,
+    };
+    this.vms.set(vmId, instance);
 
     // Build the command line arguments.
     const args: string[] = [
@@ -136,50 +149,40 @@ export class VmManager {
       args.push("-append", config.kernelArgs);
     }
 
-    // Register the VM in creating state before spawning.
-    const instance: VmInstance = {
-      id: vmId,
-      config,
-      state: "creating",
-      pid: 0,
-      qmpSocketPath: socketPath,
-      createdAt: new Date(),
-      consoleBuffer: [],
-      consoleTail: "",
-      consoleDropped: 0,
-      inputRow: 0,
-    };
-    this.vms.set(vmId, instance);
+    let qemuSaid = "";
+    try {
+      await this.tempManager.createVmDir(vmId);
+      logger.info("Spawning QEMU process.", { vmId, binary, arch: config.arch });
 
-    logger.info("Spawning QEMU process.", { vmId, binary, arch: config.arch });
+      const proc = spawn(binary, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      this.processes.set(vmId, proc);
+      instance.pid = proc.pid ?? 0;
 
-    // Spawn the QEMU process.
-    const proc = spawn(binary, args, {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+      this.captureConsole(instance, proc);
+      this.watchProcess(instance, proc);
 
-    this.processes.set(vmId, proc);
-    instance.pid = proc.pid ?? 0;
-
-    this.captureConsole(instance, proc);
-    this.watchProcess(instance, proc);
-
-    // Log stderr output from QEMU.
-    proc.stderr?.on("data", (chunk: Buffer) => {
-      const text = chunk.toString().trim();
-      if (text) {
+      proc.stderr?.on("data", (chunk: Buffer) => {
+        const text = chunk.toString().trim();
+        if (!text) return;
+        qemuSaid = `${qemuSaid} ${text}`.slice(-2000);
         logger.warn("QEMU stderr output.", { vmId, text });
-      }
-    });
+      });
 
-    // Wait for QMP socket to become available.
-    const qmpClient = new QmpClient(socketPath, qmpTimeoutMs);
-    qmpClient.on("error", (err: Error) => {
-      logger.warn("Unreadable message from QEMU.", { vmId, error: err.message });
-    });
-    await this.waitForQmp(qmpClient, vmId);
-
-    this.qmpClients.set(vmId, qmpClient);
+      const qmpClient = new QmpClient(socketPath, getConfig().qmpTimeoutMs);
+      qmpClient.on("error", (err: Error) => {
+        logger.warn("Unreadable message from QEMU.", { vmId, error: err.message });
+      });
+      this.qmpClients.set(vmId, qmpClient);
+      await this.waitForQmp(qmpClient, proc);
+    } catch (err) {
+      // It never ran, so it shouldn't stay in the list or keep its place under the limit.
+      const failed = hasStopped(instance);
+      this.processes.get(vmId)?.kill("SIGKILL");
+      await this.forget(vmId);
+      throw failed && qemuSaid ? new Error(`QEMU didn't start. It said:${qemuSaid}`) : err;
+    }
 
     instance.state = "running";
     logger.info("VM created and running.", { vmId, pid: instance.pid });
@@ -236,20 +239,14 @@ export class VmManager {
   }
 
   // Retry connecting the QMP client until the socket is ready.
-  private async waitForQmp(client: QmpClient, vmId: string): Promise<void> {
+  private async waitForQmp(client: QmpClient, proc: ChildProcess): Promise<void> {
     for (let attempt = 0; attempt < QMP_MAX_RETRIES; attempt++) {
       try {
         await client.connect();
-        logger.debug("QMP connection established.", { vmId, attempt });
         return;
       } catch {
-        // Check if the process has already exited.
-        const proc = this.processes.get(vmId);
-        if (proc && proc.exitCode !== null) {
-          throw new Error(
-            `QEMU process exited before QMP socket was ready. ` +
-              `Exit code: ${proc.exitCode}. Check QEMU arguments and disk image path.`
-          );
+        if (proc.exitCode !== null || !proc.pid) {
+          throw new Error(`QEMU exited with code ${proc.exitCode} before it was ready.`);
         }
 
         await this.delay(QMP_RETRY_DELAY_MS);
@@ -284,8 +281,12 @@ export class VmManager {
     }
 
     vm.state = "destroyed";
+    await this.forget(vmId);
+    logger.info("VM destroyed.", { vmId });
+  }
 
-    // Clean up all references and temp files.
+  // Drop every reference to a VM and its temp files.
+  private async forget(vmId: string): Promise<void> {
     this.qmpClients.delete(vmId);
     this.processes.delete(vmId);
     this.vms.delete(vmId);
@@ -293,8 +294,6 @@ export class VmManager {
     await this.tempManager.removeVmDir(vmId).catch((err) => {
       logger.warn("Failed to remove VM temp directory.", { vmId, error: String(err) });
     });
-
-    logger.info("VM destroyed.", { vmId });
   }
 
   // Wait for a process to exit with a timeout, then force kill.
@@ -429,7 +428,7 @@ export class VmManager {
     const vm = this.vms.get(vmId);
     if (!vm) {
       throw new Error(
-        `VM "${vmId}" not found. Use listVms() to see available VMs.`
+        `VM "${vmId}" not found. Use list_vms to see available VMs.`
       );
     }
     return vm;
