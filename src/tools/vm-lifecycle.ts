@@ -12,7 +12,7 @@ export function registerLifecycleTools(
   // Create and boot a new QEMU virtual machine.
   server.tool(
     "create_vm",
-    "Create and start a new QEMU virtual machine. Returns the VM ID, state, architecture, memory, and process ID. Use this before any other VM tool.",
+    "Start a virtual machine on this computer. It runs as a QEMU process with the memory and cores you give it, and it ends when this server does. It reads the kernel and disk image you name and never writes to them, because the guest's disk changes go to a temporary overlay. Returns the VM ID, state, architecture, memory, and process ID. Use this before any other VM tool. With neither a kernel nor a disk image, x86_64 prints its BIOS messages and aarch64 prints nothing.",
     {
       arch: z
         .enum(["aarch64", "x86_64"])
@@ -33,15 +33,27 @@ export function registerLifecycleTools(
       diskImage: z
         .string()
         .optional()
-        .describe("Absolute path to a qcow2 disk image file"),
+        .describe("Path to a qcow2 disk image, inside the folder this server may read. Snapshots need one."),
       kernel: z
         .string()
         .optional()
-        .describe("Absolute path to a kernel binary to boot directly"),
+        .describe("Path to a kernel to boot directly, inside the folder this server may read"),
       kernelArgs: z
         .string()
         .optional()
         .describe("Kernel command line arguments for direct kernel boot"),
+      network: z
+        .boolean()
+        .optional()
+        .describe("Give the guest a network card (default false). It can then reach the internet, and this computer's own localhost at 10.0.2.2."),
+      graphics: z
+        .boolean()
+        .optional()
+        .describe("Give an aarch64 guest a display, a keyboard and a tablet, so screenshot has something to show (default false). x86_64 always has a display."),
+      semihosting: z
+        .boolean()
+        .optional()
+        .describe("aarch64 only (default false). Lets the guest's own code open any file and run commands on this computer, as the user running this server. Refused unless the server was started with ALLOW_SEMIHOSTING=true."),
     },
     async (params) => {
       try {
