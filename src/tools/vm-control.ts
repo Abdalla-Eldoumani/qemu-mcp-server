@@ -120,7 +120,7 @@ export function registerControlTools(
   // Gracefully shut down a VM via ACPI.
   server.tool(
     "shutdown_vm",
-    "Gracefully shut down a virtual machine via ACPI power button. The guest OS handles the shutdown. If the guest ignores ACPI, use destroy_vm to force termination.",
+    "Gracefully shut down a virtual machine via ACPI power button. The guest OS handles the shutdown, and the state changes to shutdown once it has. If the guest ignores ACPI, use destroy_vm to force termination.",
     {
       vmId: z.string().describe("ID of the VM to shut down"),
     },
