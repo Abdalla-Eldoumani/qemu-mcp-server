@@ -1,203 +1,66 @@
 # Setup
 
-## Prerequisites
+Every setting is an environment variable, and all of them are optional. In an MCP client they go in the `env` block next to `command`.
 
-### Node.js 18+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `VM_FILES_DIR` | the folder the server starts in | The only folder it opens kernels and disk images from. When a client starts it in `/`, as some do, nothing is allowed until you set this |
+| `ALLOW_SEMIHOSTING` | `false` | Lets `create_vm` turn on semihosting, which gives the guest your files and a shell |
+| `MAX_VMS` | 10 | How many VMs can run together |
+| `QEMU_BINARY_DIR` | | Where the QEMU programs are, when they aren't on the `PATH` |
+| `VM_TEMP_DIR` | the system's temp folder | Where the QMP sockets go |
+| `QMP_TIMEOUT_MS` | 30000 | How long one QEMU command may take. Raise it if snapshots of a big guest time out |
+| `CONSOLE_BUFFER_LINES` | 1000 | How many console rows it keeps for each VM |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr |
+| `TRANSPORT` | `stdio` | `http` turns on the HTTP mode |
+| `HTTP_HOST` | `127.0.0.1` | The address the HTTP mode listens on |
+| `HTTP_PORT` | 3000 | Its port |
+| `HTTP_TOKEN` | | What clients have to send as `Authorization: Bearer ...`. At least 16 characters, and required when `HTTP_HOST` isn't this computer |
 
-Node.js 18 or later is required (20+ recommended). Download from [nodejs.org](https://nodejs.org) or use a version manager:
+## A disk for snapshots
 
-```bash
-# nvm
-nvm install 20
-nvm use 20
-
-# fnm
-fnm install 20
-fnm use 20
-```
-
-### QEMU
-
-Install QEMU for the architectures you need.
-
-**Ubuntu/Debian:**
-```bash
-sudo apt install qemu-system-arm qemu-system-x86
-```
-
-**Fedora:**
-```bash
-sudo dnf install qemu-system-aarch64 qemu-system-x86
-```
-
-**macOS:**
-```bash
-brew install qemu
-```
-
-**Windows (via WSL):**
-```bash
-# First install WSL if you haven't: wsl --install (in PowerShell)
-# Then inside WSL:
-sudo apt install qemu-system-arm qemu-system-x86
-```
-
-The server checks for QEMU at startup and gives clear install instructions if it is missing.
-
-Verify QEMU is on your PATH:
-```bash
-qemu-system-x86_64 --version
-qemu-system-aarch64 --version
-```
-
-## Install the server
+Snapshots are kept with the VM's disk, so a VM without one can't take any. An empty disk is enough.
 
 ```bash
-npm install -g qemu-mcp-server
+qemu-img create -f qcow2 blank.qcow2 64M
 ```
 
-Or run directly with npx:
+The server doesn't write to it. Whatever the guest writes, and the snapshots, go to a temporary file that's gone when the VM is.
+
+## Running it on another machine
+
+Start it there in HTTP mode, and leave it on localhost.
+
 ```bash
-npx qemu-mcp-server
+TRANSPORT=http VM_FILES_DIR=~/vms npx -y qemu-mcp-server
 ```
 
-## Configure your MCP client
+Then forward the port with `ssh -L 3000:localhost:3000 that-machine` and connect your client to `http://localhost:3000/mcp`. SSH does the encryption and decides who gets in.
 
-### Claude Desktop
+If you can't use SSH, set `HTTP_HOST` to the address to listen on and `HTTP_TOKEN` to something like the output of `openssl rand -hex 32`. The server speaks plain HTTP, so put it behind something that does TLS, or anyone on the way can read the token.
 
-Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+## Windows
+
+QMP needs Unix sockets, so the server runs inside WSL.
+
+```bash
+wsl --install                                                     # in PowerShell, once
+sudo apt install qemu-system-arm qemu-system-x86 qemu-utils       # the rest inside WSL
+git clone https://github.com/Abdalla-Eldoumani/qemu-mcp-server
+cd qemu-mcp-server && npm ci && npm run build
+```
+
+Then point your client at it. Variables from the Windows side don't get through, so they go in the arguments.
 
 ```json
 {
   "mcpServers": {
     "qemu": {
-      "command": "qemu-mcp-server"
+      "command": "wsl",
+      "args": ["env", "VM_FILES_DIR=/home/you/vms", "node", "/home/you/qemu-mcp-server/dist/index.js"]
     }
   }
 }
 ```
 
-With environment variables:
-```json
-{
-  "mcpServers": {
-    "qemu": {
-      "command": "qemu-mcp-server",
-      "env": {
-        "MAX_VMS": "5",
-        "LOG_LEVEL": "debug"
-      }
-    }
-  }
-}
-```
-
-### Cursor
-
-Add to `.cursor/mcp.json` in your project root:
-
-```json
-{
-  "mcpServers": {
-    "qemu": {
-      "command": "npx",
-      "args": ["qemu-mcp-server"]
-    }
-  }
-}
-```
-
-### Claude Code
-
-Add via the CLI:
-```bash
-claude mcp add qemu-mcp-server -- qemu-mcp-server
-```
-
-### HTTP transport
-
-For remote hosting, run with HTTP transport:
-```bash
-TRANSPORT=http HTTP_PORT=3000 qemu-mcp-server
-```
-
-Then connect your MCP client to `http://localhost:3000/mcp`.
-
-## Environment variables
-
-All optional. Set them in your shell or MCP client config.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| TRANSPORT | stdio | Transport mode: "stdio" or "http" |
-| HTTP_PORT | 3000 | Port for HTTP transport |
-| QEMU_BINARY_DIR | (empty) | Custom path to QEMU binaries |
-| VM_TEMP_DIR | os.tmpdir() | Where to store sockets and temp files |
-| MAX_VMS | 10 | Maximum concurrent VMs |
-| QMP_TIMEOUT_MS | 30000 | QMP command timeout in milliseconds |
-| CONSOLE_BUFFER_LINES | 1000 | Console ring buffer size per VM |
-| LOG_LEVEL | info | Log level: debug, info, warn, error |
-
-## Verify the install
-
-Run the server directly to check for errors:
-```bash
-qemu-mcp-server
-```
-
-It should start without output on stdout (all logs go to stderr). Press Ctrl+C to stop.
-
-If QEMU is not installed, the server prints clear instructions:
-```
-Error: No QEMU binaries found. Install QEMU and make sure it is on your PATH.
-  Ubuntu/Debian: sudo apt install qemu-system-arm qemu-system-x86
-  macOS: brew install qemu
-  Or set QEMU_BINARY_DIR to the directory containing QEMU binaries.
-```
-
-## Windows setup (WSL)
-
-This server uses Unix sockets for QMP, so it needs Linux or macOS. On Windows, use WSL:
-
-1. Install WSL if you have not already:
-   ```powershell
-   wsl --install
-   ```
-
-2. Inside WSL, install QEMU and Node.js:
-   ```bash
-   sudo apt update
-   sudo apt install qemu-system-arm qemu-system-x86 nodejs npm
-   ```
-
-3. Install and build the server inside WSL:
-   ```bash
-   cd /path/to/qemu-mcp-server
-   npm install && npm run build
-   ```
-
-4. Configure your MCP client to run through WSL:
-   ```json
-   {
-     "mcpServers": {
-       "qemu": {
-         "command": "wsl",
-         "args": ["node", "/path/in/wsl/to/qemu-mcp-server/dist/index.js"]
-       }
-     }
-   }
-   ```
-
-## Notes on snapshots
-
-Snapshots (`save_snapshot`, `load_snapshot`) require a qcow2 disk image. If you create a VM with only a kernel (no disk), snapshot commands will fail with a clear error explaining why.
-
-To create a blank qcow2 disk for testing:
-```bash
-qemu-img create -f qcow2 test-disk.qcow2 1G
-```
-
-Then create the VM with both a kernel and disk:
-```
-create_vm with arch="x86_64", memoryMB=512, diskImage="/path/to/test-disk.qcow2", kernel="/path/to/bzImage"
-```
+If WSL can't find `node`, use its full path, which `which node` prints.
