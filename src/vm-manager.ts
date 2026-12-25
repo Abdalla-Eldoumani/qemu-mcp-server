@@ -23,19 +23,27 @@ export function checkQemuAvailable(): { available: string[]; missing: string[] }
     const binary = config.qemuBinaryDir
       ? path.join(config.qemuBinaryDir, info.binary)
       : info.binary;
-    (hasQemu(binary) ? available : missing).push(arch);
+    (probeQemu(binary) ? available : missing).push(arch);
   }
 
   return { available, missing };
 }
 
-function hasQemu(binary: string): boolean {
-  try {
-    execFileSync(binary, ["--version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+// QEMU's own seccomp filter: a guest that breaks out of QEMU still can't start a program.
+const SANDBOX = ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"];
+
+// The sandbox options this QEMU takes, or null when there's no QEMU at that path.
+// Builds without seccomp, like the ones for macOS, refuse them.
+function probeQemu(binary: string): string[] | null {
+  for (const options of [SANDBOX, []]) {
+    try {
+      execFileSync(binary, [...options, "--version"], { stdio: "ignore" });
+      return options;
+    } catch {
+      // try the next one
+    }
   }
+  return null;
 }
 
 // A comma ends the value in a QEMU option and starts the next one, so a file name has to double it.
@@ -117,7 +125,8 @@ export class VmManager {
       ? path.join(qemuBinaryDir, archConfig.binary)
       : archConfig.binary;
 
-    if (!hasQemu(binary)) {
+    const sandbox = probeQemu(binary);
+    if (!sandbox) {
       throw new Error(
         `QEMU binary "${binary}" not found. Install qemu-system-${config.arch} and make sure it is on your PATH.`
       );
@@ -142,6 +151,7 @@ export class VmManager {
 
     // Build the command line arguments.
     const args: string[] = [
+      ...sandbox,
       "-machine", archConfig.machine,
       "-cpu", archConfig.cpu,
       "-m", String(config.memoryMB),
