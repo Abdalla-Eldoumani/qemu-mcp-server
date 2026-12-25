@@ -196,6 +196,28 @@ describe("VmManager", () => {
       );
     });
 
+    it("keeps a comma in a file name from adding options", async () => {
+      const tricky = path.join(files, "a,if=none,file=b.qcow2");
+      writeFileSync(tricky, "");
+      await manager.createVm({ ...DEFAULT_CONFIG, diskImage: tricky });
+
+      expect(spawn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.arrayContaining([`file=${files}/a,,if=none,,file=b.qcow2,format=qcow2,if=virtio`]),
+        expect.any(Object)
+      );
+    });
+
+    it("gives a guest no network card unless it's asked for one", async () => {
+      await manager.createVm(DEFAULT_CONFIG);
+
+      expect(spawn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.arrayContaining(["-nic", "none"]),
+        expect.any(Object)
+      );
+    });
+
     it("should include kernel args when kernel is set", async () => {
       await manager.createVm({
         ...DEFAULT_CONFIG,
