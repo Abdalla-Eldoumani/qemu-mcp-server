@@ -59,7 +59,7 @@ export class VmManager {
     this.tempManager = new TempManager(config.vmTempDir || undefined);
   }
 
-  // Set up temp directories and register shutdown handlers.
+  // Find QEMU and set up the temp directory.
   async init(): Promise<void> {
     if (this.initialized) return;
 
@@ -80,15 +80,6 @@ export class VmManager {
 
     await this.tempManager.init();
     this.initialized = true;
-
-    // Clean up VMs on process exit signals.
-    const shutdownHandler = async () => {
-      await this.shutdown();
-      process.exit(0);
-    };
-
-    process.on("SIGTERM", shutdownHandler);
-    process.on("SIGINT", shutdownHandler);
 
     logger.info("VM manager initialized.");
   }
@@ -171,29 +162,13 @@ export class VmManager {
     instance.pid = proc.pid ?? 0;
 
     this.captureConsole(instance, proc);
+    this.watchProcess(instance, proc);
 
     // Log stderr output from QEMU.
     proc.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString().trim();
       if (text) {
         logger.warn("QEMU stderr output.", { vmId, text });
-      }
-    });
-
-    // Detect unexpected process exit.
-    proc.on("exit", (code, signal) => {
-      const vm = this.vms.get(vmId);
-      if (!vm) return;
-
-      if (vm.state !== "destroyed" && vm.state !== "shutdown") {
-        vm.state = "crashed";
-        logger.error("QEMU process exited unexpectedly.", { vmId, code, signal });
-      }
-
-      // Clean up the QMP client reference.
-      const client = this.qmpClients.get(vmId);
-      if (client?.isConnected) {
-        client.disconnect().catch(() => {});
       }
     });
 
@@ -232,6 +207,31 @@ export class VmManager {
         vm.consoleBuffer.splice(0, extra);
         vm.consoleDropped += extra;
       }
+    });
+  }
+
+  // Record how the process ends, and make sure it doesn't outlive this server.
+  private watchProcess(vm: VmInstance, proc: ChildProcess): void {
+    proc.on("error", (err) => {
+      logger.error("QEMU process error.", { vmId: vm.id, error: err.message });
+    });
+    // The guest can go away while something is still being typed into it.
+    proc.stdin?.on("error", () => {});
+    if (!proc.pid) return;
+
+    // After a SIGKILL nothing here gets to run. This shell waits for its pipe to close and then ends the VM.
+    const watchdog = spawn("sh", ["-c", 'read _; kill -9 "$0"', String(proc.pid)], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    watchdog.on("error", (err) => {
+      logger.warn("No watchdog for the VM.", { vmId: vm.id, error: err.message });
+    });
+
+    proc.on("exit", (code, signal) => {
+      watchdog.kill();
+      if (vm.state !== "shutdown") vm.state = "crashed";
+      logger.info("QEMU process exited.", { vmId: vm.id, code, signal });
+      this.qmpClients.get(vm.id)?.disconnect().catch(() => {});
     });
   }
 
@@ -279,7 +279,7 @@ export class VmManager {
     }
 
     // Wait for the process to exit, or force kill.
-    if (proc && proc.exitCode === null) {
+    if (proc && proc.exitCode === null && !proc.signalCode) {
       await this.waitForProcessExit(proc, vmId);
     }
 
@@ -412,24 +412,16 @@ export class VmManager {
     return client.execute(command, args);
   }
 
-  // Destroy all VMs and clean up temp directories.
-  async shutdown(): Promise<void> {
-    logger.info("Shutting down VM manager. Destroying all VMs.");
-
-    const vmIds = Array.from(this.vms.keys());
-    for (const vmId of vmIds) {
-      try {
-        await this.destroyVm(vmId);
-      } catch (err) {
-        logger.error("Failed to destroy VM during shutdown.", {
-          vmId,
-          error: String(err),
-        });
-      }
+  // End every VM and remove the temp files. Nothing here waits, so it also works while the process
+  // exits, and nothing is lost, because guests only write to a throwaway overlay.
+  shutdown(): void {
+    for (const proc of this.processes.values()) {
+      proc.kill("SIGKILL");
     }
-
-    await this.tempManager.cleanup();
-    logger.info("VM manager shutdown complete.");
+    this.qmpClients.clear();
+    this.processes.clear();
+    this.vms.clear();
+    this.tempManager.cleanup();
   }
 
   // Look up a VM or throw a descriptive error.
