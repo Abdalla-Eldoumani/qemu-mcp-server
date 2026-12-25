@@ -20,6 +20,9 @@ function createMockVmManager(): VmManager {
       qmpSocketPath: "/tmp/qmp-test.sock",
       createdAt: new Date("2025-01-01T00:00:00Z"),
       consoleBuffer: [],
+      consoleTail: "",
+      consoleDropped: 0,
+      inputRow: 0,
     } as VmInstance),
     destroyVm: vi.fn().mockResolvedValue(undefined),
     getVm: vi.fn(),
@@ -159,6 +162,9 @@ describe("vm-lifecycle tools", () => {
           qmpSocketPath: "/tmp/qmp-1.sock",
           createdAt: new Date("2025-01-01T00:00:00Z"),
           consoleBuffer: [],
+          consoleTail: "",
+          consoleDropped: 0,
+          inputRow: 0,
         },
         {
           id: "vm-002",
@@ -168,6 +174,9 @@ describe("vm-lifecycle tools", () => {
           qmpSocketPath: "/tmp/qmp-2.sock",
           createdAt: new Date("2025-01-02T00:00:00Z"),
           consoleBuffer: [],
+          consoleTail: "",
+          consoleDropped: 0,
+          inputRow: 0,
         },
       ] as VmInstance[]);
 
