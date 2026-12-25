@@ -1,56 +1,47 @@
-// Integration test: serial console I/O with real QEMU.
+// The serial console, with real guests on both architectures.
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { execSync } from "node:child_process";
-import { VmManager } from "../../src/vm-manager.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hasQemu, startServer, type Server } from "./server.js";
 
-// Skip all tests if QEMU is not installed.
-function qemuAvailable(): boolean {
-  try {
-    execSync("qemu-system-x86_64 --version", { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const hasQemu = qemuAvailable();
-
-describe.skipIf(!hasQemu)("Console I/O integration", () => {
-  let vmManager: VmManager;
-  let vmId: string;
-
+describe.skipIf(!hasQemu)("console", () => {
+  let server: Server;
   beforeAll(async () => {
-    vmManager = new VmManager();
-    await vmManager.init();
+    server = await startServer();
+  });
+  afterAll(() => server.client.close());
 
-    const vm = await vmManager.createVm({
-      arch: "x86_64",
-      memoryMB: 128,
-    });
-    vmId = vm.id;
+  it("returns the 41 lines the guest printed as 41 rows", async () => {
+    const { vmId } = await server.bootGuest();
+    const { text } = await server.call("read_console", { vmId });
 
-    // Wait a moment for QEMU to produce some initial output.
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const steps = Array.from({ length: 40 }, (_, i) => `boot step ${i + 1} of 40`);
+    expect(text.split("\n")).toEqual([...steps, "ready"]);
   });
 
-  afterAll(async () => {
-    await vmManager.shutdown();
+  it("shows the BIOS when an x86_64 VM has nothing to boot", async () => {
+    const vm = await server.call("create_vm", { arch: "x86_64", memoryMB: 128 });
+    const { vmId } = JSON.parse(vm.text);
+
+    const found = await server.call("wait_for_console_output", { vmId, pattern: "Booting from Hard Disk" });
+    expect(found.isError).toBe(false);
   });
 
-  it("should capture console output", () => {
-    const output = vmManager.getConsoleOutput(vmId);
-    // QEMU produces some output even without a kernel (BIOS messages).
-    expect(Array.isArray(output)).toBe(true);
+  it("gives every byte that's typed to the guest", async () => {
+    const { vmId } = await server.bootGuest();
+
+    // Ctrl-A c switches a QEMU console over to QEMU's own command line when the two share it.
+    await server.call("send_console_input", { vmId, text: "\x01cquit\n" });
+    const found = await server.call("wait_for_console_output", { vmId, pattern: "presses: 1" });
+    expect(found.isError).toBe(false);
   });
 
-  it("should send console input", () => {
-    // Sending input should not throw.
-    vmManager.sendConsoleInput(vmId, "test\n");
-  });
+  it("stops waiting when the VM is gone", async () => {
+    const { vmId, pid } = await server.bootGuest();
+    const waiting = server.call("wait_for_console_output", { vmId, pattern: "never printed" });
+    process.kill(pid, "SIGKILL");
 
-  it("should read recent console lines", () => {
-    const lines = vmManager.getConsoleOutput(vmId, 5);
-    expect(lines.length).toBeLessThanOrEqual(5);
+    const { isError, text } = await waiting;
+    expect(isError).toBe(true);
+    expect(JSON.parse(text).state).toBe("crashed");
   });
 });
