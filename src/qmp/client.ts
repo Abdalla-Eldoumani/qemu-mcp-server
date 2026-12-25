@@ -41,6 +41,7 @@ interface QueuedCommand {
 // Manages a QMP connection to a single QEMU instance.
 export class QmpClient extends EventEmitter {
   private readonly socketPath: string;
+  private readonly timeoutMs: number;
   private socket: net.Socket | null = null;
   private buffer = "";
   private commandCounter = 0;
@@ -48,9 +49,10 @@ export class QmpClient extends EventEmitter {
   private queue: QueuedCommand[] = [];
   private connected = false;
 
-  constructor(socketPath: string) {
+  constructor(socketPath: string, timeoutMs = DEFAULT_TIMEOUT_MS) {
     super();
     this.socketPath = socketPath;
+    this.timeoutMs = timeoutMs;
   }
 
   // Whether the QMP connection is active.
@@ -103,10 +105,17 @@ export class QmpClient extends EventEmitter {
 
       // Remove temporary handshake listeners.
       const cleanup = () => {
+        clearTimeout(timer);
         socket.removeListener("error", onError);
         socket.removeListener("close", onClose);
         this.removeListener("_message", onMessage);
       };
+
+      // QEMU serves one client per socket, so a second one is accepted and never greeted.
+      const timer = setTimeout(() => {
+        socket.destroy();
+        onError(new Error("No greeting from QEMU."));
+      }, this.timeoutMs);
 
       socket.on("error", onError);
       socket.on("close", onClose);
@@ -171,7 +180,7 @@ export class QmpClient extends EventEmitter {
       );
     }
 
-    const timeoutMs = timeout ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = timeout ?? this.timeoutMs;
 
     return new Promise<unknown>((resolve, reject) => {
       this.queue.push({ command, args, timeout: timeoutMs, resolve, reject });
