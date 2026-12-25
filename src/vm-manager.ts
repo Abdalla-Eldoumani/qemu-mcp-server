@@ -232,7 +232,8 @@ export class VmManager {
 
     proc.on("exit", (code, signal) => {
       watchdog.kill();
-      if (vm.state !== "shutdown") vm.state = "crashed";
+      // QEMU exits with 0 when the guest powers itself off.
+      vm.state = code === 0 ? "shutdown" : "crashed";
       logger.info("QEMU process exited.", { vmId: vm.id, code, signal });
       this.qmpClients.get(vm.id)?.disconnect().catch(() => {});
     });
@@ -352,13 +353,12 @@ export class VmManager {
     logger.info("VM reset.", { vmId });
   }
 
-  // Request a graceful shutdown (like pressing the power button).
+  // Request a graceful shutdown (like pressing the power button). The state changes when QEMU exits.
   async shutdownVm(vmId: string): Promise<void> {
-    const vm = this.requireVm(vmId);
+    this.requireVm(vmId);
     const client = this.requireQmpClient(vmId);
 
     await client.execute("system_powerdown");
-    vm.state = "shutdown";
     logger.info("VM shutdown requested.", { vmId });
   }
 
