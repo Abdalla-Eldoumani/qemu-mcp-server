@@ -93,12 +93,18 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const { maxVms, qemuBinaryDir, vmFilesDir } = getConfig();
+    const { maxVms, qemuBinaryDir, vmFilesDir, allowSemihosting } = getConfig();
 
     if (this.listVms().filter((vm) => !hasStopped(vm)).length >= maxVms) {
       throw new Error(
         `Cannot create VM. Already at the maximum of ${maxVms} VMs. ` +
           `Destroy an existing VM first.`
+      );
+    }
+    if (config.semihosting && !allowSemihosting) {
+      throw new Error(
+        "Semihosting is off. It lets the guest open any file and run commands on this computer, " +
+          "so only the person who runs this server can allow it, by setting ALLOW_SEMIHOSTING=true."
       );
     }
 
@@ -146,6 +152,8 @@ export class VmManager {
       "-monitor", "none",
       "-qmp", `unix:${optionValue(socketPath)},server=on,wait=off`,
       "-S", // wait, so the disk's files can be checked before the guest runs
+      ...(config.network ? archConfig.network : ["-nic", "none"]),
+      ...(config.graphics ? archConfig.graphics : []),
     ];
 
     if (diskImage) {
@@ -159,6 +167,10 @@ export class VmManager {
 
     if (config.kernelArgs) {
       args.push("-append", config.kernelArgs);
+    }
+
+    if (config.semihosting) {
+      args.push("-semihosting-config", "enable=on,target=native");
     }
 
     let qemuSaid = "";
