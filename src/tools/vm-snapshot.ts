@@ -12,7 +12,7 @@ export function registerSnapshotTools(
   // Save a named snapshot of the VM state.
   server.tool(
     "save_snapshot",
-    "Save a named snapshot of a virtual machine. Captures the full VM state including memory, CPU, and disk. Use load_snapshot to restore it later.",
+    "Save a named snapshot of a virtual machine. Captures the full VM state including memory, CPU, and disk. It lives in the VM's temporary overlay, so it goes away with the VM. Use load_snapshot to go back to it.",
     {
       vmId: z.string().describe("ID of the VM to snapshot"),
       name: z
@@ -20,7 +20,7 @@ export function registerSnapshotTools(
         .min(1)
         .max(128)
         .regex(/^[a-zA-Z0-9_-]+$/, "Snapshot names may only contain letters, digits, hyphens, and underscores.")
-        .describe("Name for the snapshot. Must be unique within the VM. Letters, digits, hyphens, underscores only."),
+        .describe("Name for the snapshot. An older one with the same name is replaced. Letters, digits, hyphens, underscores only."),
     },
     async (params) => {
       try {
@@ -31,9 +31,9 @@ export function registerSnapshotTools(
         );
         const output = typeof result === "string" ? result : "";
         if (output && output.trim().length > 0) {
-          const hint = output.includes("No block device supports snapshots")
-            ? " The VM was created without a qcow2 disk image. Snapshots require a disk: create_vm with a diskImage parameter."
-            : "";
+          const hint = vmManager.getVm(params.vmId).config.diskImage
+            ? ""
+            : "\nSnapshots are kept with the VM's disk, and this VM has none. Create it with diskImage set to a qcow2 file. An empty one is enough: qemu-img create -f qcow2 blank.qcow2 64M";
           return {
             content: [
               {
