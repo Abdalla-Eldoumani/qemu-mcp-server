@@ -141,7 +141,9 @@ export class VmManager {
       "-m", String(config.memoryMB),
       "-smp", String(config.cpus || 1),
       "-nographic",
-      "-serial", "mon:stdio",
+      // Not mon:stdio. There, Ctrl-A c on the console opens QEMU's monitor, which can run commands on the host.
+      "-serial", "stdio",
+      "-monitor", "none",
       "-qmp", `unix:${optionValue(socketPath)},server=on,wait=off`,
       "-S", // wait, so the disk's files can be checked before the guest runs
     ];
