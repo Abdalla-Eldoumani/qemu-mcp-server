@@ -3,20 +3,28 @@
 // Supported CPU architectures. Add more here as needed.
 export type ArchType = "aarch64" | "x86_64";
 
-// Maps each architecture to its QEMU binary name and default settings.
+// Maps each architecture to its QEMU binary name, default settings, and the options its switches add.
 export const ARCH_CONFIG: Record<
   ArchType,
-  { binary: string; machine: string; cpu: string }
+  { binary: string; machine: string; cpu: string; network: string[]; graphics: string[] }
 > = {
   aarch64: {
     binary: "qemu-system-aarch64",
     machine: "virt",
     cpu: "cortex-a53",
+    network: ["-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0"],
+    graphics: [
+      "-device", "virtio-gpu-device",
+      "-device", "virtio-keyboard-device",
+      "-device", "virtio-tablet-device",
+    ],
   },
   x86_64: {
     binary: "qemu-system-x86_64",
     machine: "pc",
     cpu: "qemu64",
+    network: ["-nic", "user"],
+    graphics: [], // the pc machine always has a display
   },
 };
 
@@ -28,6 +36,9 @@ export interface VmConfig {
   diskImage?: string;
   kernel?: string;
   kernelArgs?: string;
+  network?: boolean;
+  graphics?: boolean;
+  semihosting?: boolean;
 }
 
 // Run state of a VM. Mirrors QMP's StatusInfo.
