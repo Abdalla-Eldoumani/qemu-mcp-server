@@ -195,6 +195,7 @@ export function registerSnapshotTools(
     {
       vmId: z.string().describe("ID of the VM to list snapshots for"),
     },
+    { readOnlyHint: true },
     async (params) => {
       try {
         const result = await vmManager.executeQmp(
