@@ -2,6 +2,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { newestRows } from "../utils/console.js";
 import type { VmManager } from "../vm-manager.js";
 
 // Pause execution for a given number of milliseconds.
@@ -62,7 +63,7 @@ export function registerExecTools(
   // Wait for a pattern to appear in console output.
   server.tool(
     "wait_for_console_output",
-    "Wait for a specific text pattern to appear in a VM's serial console output. Polls the console buffer until the pattern is found or the timeout expires. Returns the matching line and surrounding context.",
+    "Wait for a specific text pattern to appear in a VM's serial console output. Looks at everything printed since the last send_console_input, or since boot when nothing has been sent. Returns the matching line and surrounding context as soon as it's there, and an error with the recent output if it isn't there by the timeout or the VM has stopped.",
     {
       vmId: z.string().describe("ID of the VM to monitor"),
       pattern: z
@@ -81,45 +82,43 @@ export function registerExecTools(
           "Maximum time to wait in milliseconds (default: 30000, max: 300000)",
         ),
     },
-    async (params) => {
+    { readOnlyHint: true },
+    async (params, { signal }) => {
       const timeout = params.timeoutMs ?? 30000;
-      const pollInterval = 500;
+      const pollInterval = 100;
       const deadline = Date.now() + timeout;
 
       try {
-        while (Date.now() < deadline) {
-          const lines = vmManager.getConsoleOutput(params.vmId);
-          for (let i = 0; i < lines.length; i++) {
-            if (lines[i].includes(params.pattern)) {
-              // Return the matching line with some surrounding context.
-              const contextStart = Math.max(0, i - 3);
-              const contextEnd = Math.min(lines.length, i + 4);
-              const context = lines.slice(contextStart, contextEnd);
-              return {
-                content: [
-                  {
-                    type: "text" as const,
-                    text: JSON.stringify(
-                      {
-                        vmId: params.vmId,
-                        matched: true,
-                        matchedLine: lines[i],
-                        lineIndex: i,
-                        context: context.join("\n"),
-                      },
-                      null,
-                      2,
-                    ),
-                  },
-                ],
-              };
-            }
+        for (;;) {
+          // Asked before looking, so whatever a VM printed on its way out is still searched.
+          const alive = vmManager.isAlive(params.vmId);
+          const found = vmManager.findOnConsole(params.vmId, params.pattern);
+          if (found >= 0) {
+            const lines = vmManager.getConsoleOutput(params.vmId);
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    {
+                      vmId: params.vmId,
+                      matched: true,
+                      matchedLine: lines[found],
+                      lineIndex: found,
+                      context: lines.slice(Math.max(0, found - 3), found + 4).join("\n"),
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+            };
           }
+          if (!alive || signal.aborted || Date.now() >= deadline) break;
           await sleep(pollInterval);
         }
 
-        // Timed out without finding the pattern.
-        const recentLines = vmManager.getConsoleOutput(params.vmId, 20);
+        // It isn't there, and either time is up or nothing more is coming.
         return {
           content: [
             {
@@ -129,8 +128,9 @@ export function registerExecTools(
                   vmId: params.vmId,
                   matched: false,
                   pattern: params.pattern,
+                  state: vmManager.getVm(params.vmId).state,
                   timeoutMs: timeout,
-                  recentOutput: recentLines.join("\n"),
+                  recentOutput: newestRows(vmManager.getConsoleOutput(params.vmId, 20)),
                 },
                 null,
                 2,
