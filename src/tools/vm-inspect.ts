@@ -3,6 +3,7 @@
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { newestRows } from "../utils/console.js";
 import type { VmManager } from "../vm-manager.js";
 
 // Register get_vm_status, get_vm_info, read_console, and dump_memory tools.
@@ -114,7 +115,7 @@ export function registerInspectTools(
   // Read recent serial console output.
   server.tool(
     "read_console",
-    "Read recent serial console output from a virtual machine. Returns the last N lines from the console buffer. Useful for checking boot progress, command output, or error messages.",
+    "Read recent serial console output from a virtual machine. Returns the last N lines from the console buffer, up to 64 KB. Useful for checking boot progress, command output, or error messages.",
     {
       vmId: z.string().describe("ID of the VM to read console from"),
       lines: z
@@ -133,7 +134,7 @@ export function registerInspectTools(
             {
               type: "text" as const,
               text: output.length > 0
-                ? output.join("\n")
+                ? newestRows(output)
                 : "(no console output yet)",
             },
           ],
