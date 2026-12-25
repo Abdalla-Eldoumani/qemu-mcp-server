@@ -1,12 +1,11 @@
-// MCP tool definitions for VM inspection: status, info, console, memory dump.
+// MCP tool definitions for VM inspection: status, info, console, registers, memory.
 
-import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { newestRows } from "../utils/console.js";
 import type { VmManager } from "../vm-manager.js";
 
-// Register get_vm_status, get_vm_info, read_console, and dump_memory tools.
+// Register get_vm_status, get_vm_info, read_console, read_registers, and read_memory tools.
 export function registerInspectTools(
   server: McpServer,
   vmManager: VmManager,
@@ -153,78 +152,65 @@ export function registerInspectTools(
     },
   );
 
-  // Dump guest physical memory to a file.
+  // Ask QEMU's monitor for something it only prints as text.
+  const monitor = async (vmId: string, command: string, failure: string) => {
+    try {
+      const answer = await vmManager.executeQmp(vmId, "human-monitor-command", {
+        "command-line": command,
+      });
+      return {
+        content: [{ type: "text" as const, text: String(answer).replace(/\r/g, "").trim() }],
+      };
+    } catch (err) {
+      return {
+        content: [{ type: "text" as const, text: `${failure}: ${(err as Error).message}` }],
+        isError: true,
+      };
+    }
+  };
+
+  // Read the CPU registers.
   server.tool(
-    "dump_memory",
-    "Dump guest physical memory to a file on the host. Writes raw bytes from the specified address range. Useful for debugging guest OS state or extracting data.",
+    "read_registers",
+    "Read a virtual machine's CPU registers: program counter, stack pointer, general registers and flags. Pause the VM first if they should hold still. To name the function the program counter is in, look the address up in the kernel's symbol table.",
     {
-      vmId: z.string().describe("ID of the VM to dump memory from"),
+      vmId: z.string().describe("ID of the VM to read"),
+      allCpus: z
+        .boolean()
+        .optional()
+        .describe("Read every core instead of only the first (default false)"),
+    },
+    (params) =>
+      monitor(
+        params.vmId,
+        params.allCpus ? "info registers -a" : "info registers",
+        `Failed to read registers of VM ${params.vmId}`,
+      ),
+  );
+
+  // Read guest memory into the reply.
+  server.tool(
+    "read_memory",
+    "Read a virtual machine's memory and return the values in hex, 8 bytes each. The address is the one the guest's first core sees, through its page tables when it has them on. Reading a device's registers can change the device, the same as when the guest reads them.",
+    {
+      vmId: z.string().describe("ID of the VM to read"),
       address: z
-        .number()
-        .int()
-        .min(0)
-        .describe("Physical memory address to start reading from"),
-      size: z
+        .string()
+        .regex(/^0x[0-9a-fA-F]{1,16}$/, "Write the address in hex, like 0x40080000.")
+        .describe("Address to start at, in hex, for example 0x40080000"),
+      count: z
         .number()
         .int()
         .min(1)
-        .max(1048576)
-        .describe("Number of bytes to dump (max 1MB)"),
-      filepath: z
-        .string()
-        .describe("File name for the dump (written to the VM temp directory)"),
+        .max(512)
+        .optional()
+        .describe("How many 8-byte values to read (1-512, default 8)"),
     },
-    async (params) => {
-      try {
-        // Restrict dump output to the VM temp directory to prevent arbitrary writes.
-        const vm = vmManager.getVm(params.vmId);
-        const basename = path.basename(params.filepath);
-        if (!basename || basename !== params.filepath) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: `Invalid filepath "${params.filepath}". Provide a simple file name (no path separators). The file will be written to the VM temp directory.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        const safePath = path.join(path.dirname(vm.qmpSocketPath), basename);
-        await vmManager.executeQmp(params.vmId, "pmemsave", {
-          val: params.address,
-          size: params.size,
-          filename: safePath,
-        });
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  vmId: params.vmId,
-                  address: params.address,
-                  size: params.size,
-                  filepath: safePath,
-                  status: "dumped",
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
-      } catch (err) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Failed to dump memory for VM ${params.vmId}: ${(err as Error).message}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-    },
+    (params) =>
+      monitor(
+        params.vmId,
+        `x /${params.count ?? 8}gx ${params.address}`,
+        `Failed to read memory of VM ${params.vmId}`,
+      ),
   );
 }
