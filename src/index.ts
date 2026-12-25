@@ -9,6 +9,7 @@ import { getConfig } from "./config/index.js";
 import { createTransport } from "./transport/index.js";
 import { setLevel } from "./utils/logger.js";
 import { stripToolSchemaDialect } from "./utils/schema-dialect.js";
+import { VERSION } from "./utils/version.js";
 import * as logger from "./utils/logger.js";
 
 // Boot the server, register tools and resources, connect transport.
@@ -23,14 +24,26 @@ async function main(): Promise<void> {
 
   const server = new McpServer({
     name: "qemu-mcp-server",
-    version: "0.1.0",
+    version: VERSION,
   });
 
   registerAllTools(server, vmManager);
   stripToolSchemaDialect(server);
   registerAllResources(server, vmManager);
 
-  const { transport, httpServer } = createTransport();
+  // However this process ends, no VM stays behind.
+  process.on("exit", () => vmManager.shutdown());
+  const stop = () => {
+    logger.info("Shutting down");
+    process.exit(0);
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  process.on("SIGHUP", stop);
+  // A client that closes its end is done, whether or not it sends a signal as well.
+  if (config.transport === "stdio") process.stdin.on("end", stop);
+
+  const { transport } = createTransport();
   await server.connect(transport);
 
   if (config.transport === "http") {
@@ -38,20 +51,6 @@ async function main(): Promise<void> {
   } else {
     logger.info("MCP server running on stdio");
   }
-
-  // Shut down cleanly on signals.
-  const cleanup = async () => {
-    logger.info("Shutting down");
-    await server.close();
-    await vmManager.shutdown();
-    if (httpServer) {
-      httpServer.close();
-    }
-    process.exit(0);
-  };
-
-  process.on("SIGTERM", cleanup);
-  process.on("SIGINT", cleanup);
 }
 
 main().catch((err) => {
