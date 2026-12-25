@@ -7,7 +7,9 @@ import path from "path";
 export function loadConfig(): ServerConfig {
   const raw = {
     transport: process.env.TRANSPORT,
+    httpHost: process.env.HTTP_HOST,
     httpPort: process.env.HTTP_PORT,
+    httpToken: process.env.HTTP_TOKEN,
     qemuBinaryDir: process.env.QEMU_BINARY_DIR,
     vmTempDir: process.env.VM_TEMP_DIR,
     vmFilesDir: process.env.VM_FILES_DIR,
