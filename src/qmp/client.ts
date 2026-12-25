@@ -105,6 +105,7 @@ export class QmpClient extends EventEmitter {
       const cleanup = () => {
         socket.removeListener("error", onError);
         socket.removeListener("close", onClose);
+        this.removeListener("_message", onMessage);
       };
 
       socket.on("error", onError);
@@ -116,8 +117,8 @@ export class QmpClient extends EventEmitter {
         this.processBuffer();
       });
 
-      // Process parsed messages during handshake and normal operation.
-      this.on("_message", (msg: unknown) => {
+      // Process parsed messages during the handshake.
+      const onMessage = (msg: unknown) => {
         // During handshake: expect greeting, then capabilities response.
         if (!handshakeComplete) {
           if (!greeting && isQmpGreeting(msg)) {
@@ -153,7 +154,8 @@ export class QmpClient extends EventEmitter {
             return;
           }
         }
-      });
+      };
+      this.on("_message", onMessage);
     });
   }
 
