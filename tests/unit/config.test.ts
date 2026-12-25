@@ -1,13 +1,18 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import os from "os";
+import path from "path";
 import { loadConfig, getConfig, resetConfig } from "../../src/config/index.js";
 
 // Env var names used by the config loader.
 const ENV_KEYS = [
   "TRANSPORT",
+  "HTTP_HOST",
   "HTTP_PORT",
+  "HTTP_TOKEN",
   "QEMU_BINARY_DIR",
   "VM_TEMP_DIR",
+  "VM_FILES_DIR",
+  "ALLOW_SEMIHOSTING",
   "MAX_VMS",
   "QMP_TIMEOUT_MS",
   "CONSOLE_BUFFER_LINES",
@@ -42,7 +47,10 @@ describe("config", () => {
   it("returns default values when no env vars are set", () => {
     const config = loadConfig();
     expect(config.transport).toBe("stdio");
+    expect(config.httpHost).toBe("127.0.0.1");
     expect(config.httpPort).toBe(3000);
+    expect(config.vmFilesDir).toBe(process.cwd());
+    expect(config.allowSemihosting).toBe(false);
     expect(config.qemuBinaryDir).toBe("");
     expect(config.vmTempDir).toBe(os.tmpdir());
     expect(config.maxVms).toBe(10);
@@ -141,6 +149,30 @@ describe("config", () => {
   it("throws on invalid logLevel", () => {
     process.env.LOG_LEVEL = "verbose";
     expect(() => loadConfig()).toThrow("Invalid configuration");
+  });
+
+  // An address other machines can reach needs a token.
+  it("throws on an open HTTP_HOST without a token", () => {
+    process.env.HTTP_HOST = "0.0.0.0";
+    expect(() => loadConfig()).toThrow(/HTTP_HOST: .*set HTTP_TOKEN/);
+
+    process.env.HTTP_TOKEN = "short";
+    expect(() => loadConfig()).toThrow(/HTTP_TOKEN: needs at least 16 characters/);
+
+    process.env.HTTP_TOKEN = "long enough to be hard to guess";
+    expect(loadConfig().httpHost).toBe("0.0.0.0");
+  });
+
+  it("throws when VM_FILES_DIR isn't a folder", () => {
+    process.env.VM_FILES_DIR = "/no/such/folder";
+    expect(() => loadConfig()).toThrow(/VM_FILES_DIR: \/no\/such\/folder isn't a folder/);
+  });
+
+  // Some clients start their servers in "/".
+  it("allows no files when it was started in the top folder of the disk", () => {
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(path.parse(process.cwd()).root);
+    expect(loadConfig().vmFilesDir).toBe("");
+    cwd.mockRestore();
   });
 
   // Verify getConfig returns the same instance on repeated calls.
