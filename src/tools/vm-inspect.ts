@@ -22,6 +22,7 @@ export function registerInspectTools(
     {
       vmId: z.string().describe("ID of the VM to check"),
     },
+    { readOnlyHint: true },
     async (params) => {
       try {
         const vm = vmManager.getVm(params.vmId);
@@ -71,6 +72,7 @@ export function registerInspectTools(
     {
       vmId: z.string().describe("ID of the VM to inspect"),
     },
+    { readOnlyHint: true },
     async (params) => {
       try {
         const vm = vmManager.getVm(params.vmId);
@@ -130,6 +132,7 @@ export function registerInspectTools(
         .optional()
         .describe("Number of recent lines to return (default: all available)"),
     },
+    { readOnlyHint: true },
     async (params) => {
       try {
         const output = vmManager.getConsoleOutput(params.vmId, params.lines);
@@ -185,6 +188,7 @@ export function registerInspectTools(
         .optional()
         .describe("Read every core instead of only the first (default false)"),
     },
+    { readOnlyHint: true },
     (params) =>
       monitor(
         params.vmId,
@@ -211,6 +215,7 @@ export function registerInspectTools(
         .optional()
         .describe("How many 8-byte values to read (1-512, default 8)"),
     },
+    { readOnlyHint: true },
     (params) =>
       monitor(
         params.vmId,
@@ -226,6 +231,7 @@ export function registerInspectTools(
     {
       vmId: z.string().describe("ID of the VM to look at"),
     },
+    { readOnlyHint: true },
     async (params) => {
       try {
         const vm = vmManager.getVm(params.vmId);
