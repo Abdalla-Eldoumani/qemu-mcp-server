@@ -375,6 +375,42 @@ describe("VmManager", () => {
       const all = manager.getConsoleOutput(vm.id);
       expect(all).toEqual(["a", "b"]);
     });
+
+    // Send bytes to the console in the pieces given.
+    const print = (...pieces: (string | Buffer)[]) => {
+      for (const piece of pieces) mockProcess.stdout?.emit("data", Buffer.from(piece));
+    };
+
+    it("should put rows back together however they were split", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      print("Boo", "ting\nrea", "dy\n");
+
+      expect(manager.getConsoleOutput(vm.id)).toEqual(["Booting", "ready"]);
+    });
+
+    it("should show a row that has no newline yet", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      print("ready\n$", " ");
+
+      expect(manager.getConsoleOutput(vm.id)).toEqual(["ready", "$ "]);
+    });
+
+    it("should keep split characters whole and drop colours and carriage returns", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      const box = Buffer.from("┌──┐\n");
+      print(box.subarray(0, 1), box.subarray(1, 4), box.subarray(4));
+      print("\x1b[1;31mFAT", "AL\x1b[0m\r\n", "after\n\rthat\n\r");
+
+      expect(manager.getConsoleOutput(vm.id)).toEqual(["┌──┐", "FATAL", "after", "that"]);
+    });
+
+    it("should cut a row that never ends into pieces", async () => {
+      const vm = await manager.createVm(DEFAULT_CONFIG);
+      print("x".repeat(10_000));
+
+      const rows = manager.getConsoleOutput(vm.id);
+      expect(rows.map((row) => row.length)).toEqual([4096, 4096, 1808]);
+    });
   });
 
   describe("sendConsoleInput", () => {
