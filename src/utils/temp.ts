@@ -1,9 +1,9 @@
 /** Temp directory manager for server and per-VM temp files. */
 
 import * as fs from "fs/promises";
+import { rmSync } from "fs";
 import * as path from "path";
 import * as os from "os";
-import * as crypto from "crypto";
 
 export class TempManager {
   private basePath: string;
@@ -16,9 +16,9 @@ export class TempManager {
 
   /** Create the server temp directory. Must be called before other methods. */
   async init(): Promise<string> {
-    const suffix = crypto.randomBytes(4).toString("hex");
-    this.serverDir = path.join(this.basePath, `qemu-mcp-${suffix}`);
-    await fs.mkdir(this.serverDir, { recursive: true });
+    await fs.mkdir(this.basePath, { recursive: true });
+    // mkdtemp makes it readable by this user only. The QMP sockets inside control the VMs.
+    this.serverDir = await fs.mkdtemp(path.join(this.basePath, "qemu-mcp-"));
     return this.serverDir;
   }
 
@@ -50,13 +50,13 @@ export class TempManager {
     await fs.rm(vmDir, { recursive: true, force: true });
   }
 
-  /** Remove the entire server temp directory and all VM subdirectories. */
-  async cleanup(): Promise<void> {
+  /** Remove the entire server temp directory and all VM subdirectories. Synchronous, so it also works while the process exits. */
+  cleanup(): void {
     const dir = this.serverDir;
     if (!dir) {
       return;
     }
-    await fs.rm(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
     this.serverDir = null;
   }
 }
