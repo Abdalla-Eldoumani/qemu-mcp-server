@@ -23,6 +23,7 @@ export function registerExecTools(
       vmId: z.string().describe("ID of the VM to send input to"),
       text: z
         .string()
+        .max(10000)
         .describe(
           "Text to send to the serial console. Include \\n for Enter key.",
         ),
@@ -37,7 +38,7 @@ export function registerExecTools(
               text: JSON.stringify(
                 {
                   vmId: params.vmId,
-                  bytesSent: params.text.length,
+                  bytesSent: Buffer.byteLength(params.text),
                   status: "sent",
                 },
                 null,
