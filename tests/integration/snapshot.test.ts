@@ -1,63 +1,52 @@
-// Integration test: VM snapshots with real QEMU.
+// Going back in time, with a real guest and a real disk image.
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { execSync } from "node:child_process";
-import { VmManager } from "../../src/vm-manager.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GUEST, hasQemu, startServer, type Server } from "./server.js";
 
-// Skip all tests if QEMU is not installed.
-function qemuAvailable(): boolean {
-  try {
-    execSync("qemu-system-x86_64 --version", { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const hasQemu = qemuAvailable();
-
-describe.skipIf(!hasQemu)("VM snapshot integration", () => {
-  let vmManager: VmManager;
-  let vmId: string;
+describe.skipIf(!hasQemu)("snapshots", () => {
+  let dir: string;
+  let disk: string;
+  let server: Server;
 
   beforeAll(async () => {
-    vmManager = new VmManager();
-    await vmManager.init();
-
-    const vm = await vmManager.createVm({
-      arch: "x86_64",
-      memoryMB: 128,
-    });
-    vmId = vm.id;
+    dir = mkdtempSync(path.join(os.tmpdir(), "snapshots-"));
+    // The comma is there because QEMU ends a file name at one unless it's told not to.
+    disk = path.join(dir, "blank,1.qcow2");
+    execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", disk, "16M"]);
+    await copyFile(GUEST, path.join(dir, "guest.elf"));
+    server = await startServer({ VM_FILES_DIR: dir });
   });
-
   afterAll(async () => {
-    await vmManager.shutdown();
+    await server.client.close();
+    rmSync(dir, { recursive: true });
   });
 
-  it("should save and list a snapshot", async () => {
-    const saveResult = await vmManager.executeQmp(vmId, "human-monitor-command", {
-      "command-line": "savevm test-snap",
-    });
-    expect(saveResult).toBeDefined();
+  it("puts the guest back the way it was", async () => {
+    const before = readFileSync(disk);
+    const { vmId } = await server.bootGuest({ kernel: "guest.elf", diskImage: disk });
 
-    const listResult = await vmManager.executeQmp(vmId, "human-monitor-command", {
-      "command-line": "info snapshots",
-    });
-    expect(String(listResult)).toContain("test-snap");
+    expect(await server.pressEnter(vmId)).toBe("presses: 1");
+    expect((await server.call("save_snapshot", { vmId, name: "one" })).isError).toBe(false);
+    expect((await server.call("list_snapshots", { vmId })).text).toContain("one");
+    expect(await server.pressEnter(vmId)).toBe("presses: 2");
+    expect(await server.pressEnter(vmId)).toBe("presses: 3");
+
+    expect((await server.call("load_snapshot", { vmId, name: "one" })).isError).toBe(false);
+    expect(await server.pressEnter(vmId)).toBe("presses: 2");
+
+    expect(readFileSync(disk).equals(before)).toBe(true);
   });
 
-  it("should load a snapshot", async () => {
-    const result = await vmManager.executeQmp(vmId, "human-monitor-command", {
-      "command-line": "loadvm test-snap",
-    });
-    expect(result).toBeDefined();
-  });
+  it("says a snapshot needs a disk", async () => {
+    const { vmId } = await server.bootGuest({ kernel: "guest.elf" });
+    const { isError, text } = await server.call("save_snapshot", { vmId, name: "one" });
 
-  it("should delete a snapshot", async () => {
-    const result = await vmManager.executeQmp(vmId, "human-monitor-command", {
-      "command-line": "delvm test-snap",
-    });
-    expect(result).toBeDefined();
+    expect(isError).toBe(true);
+    expect(text).toContain("diskImage");
   });
 });
