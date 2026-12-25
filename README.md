@@ -23,13 +23,13 @@ Then add the server to your MCP client. Claude Desktop and Cursor both take this
   "mcpServers": {
     "qemu": {
       "command": "npx",
-      "args": ["-y", "qemu-mcp-server"]
+      "args": ["-y", "github:Abdalla-Eldoumani/qemu-mcp-server"]
     }
   }
 }
 ```
 
-In Claude Code it's `claude mcp add qemu -- npx -y qemu-mcp-server`. On Windows it has to run inside WSL, and [docs/setup.md](docs/setup.md) shows how.
+In Claude Code it's `claude mcp add qemu -- npx -y github:Abdalla-Eldoumani/qemu-mcp-server`. The first start builds the server from this repo, which takes about 15 seconds. The one on npm is an older version. On Windows it has to run inside WSL, and [docs/setup.md](docs/setup.md) shows how.
 
 Now ask for this.
 
