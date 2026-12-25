@@ -1,7 +1,10 @@
 // Tests for VmManager with mocked QEMU processes and QMP clients.
 
 import { EventEmitter } from "node:events";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 import type { ChildProcess } from "node:child_process";
 
 // Mock process stdin/stdout/stderr as EventEmitters with write support.
@@ -18,15 +21,21 @@ function createMockProcess(): ChildProcess {
   (proc as any).stderr = new MockStream();
   (proc as any).pid = 12345;
   (proc as any).exitCode = null;
-  (proc as any).kill = vi.fn(() => true);
+  (proc as any).kill = vi.fn(() => exitWith(proc, null, "SIGKILL"));
   return proc;
+}
+
+// End a mock process the way a real one ends.
+function exitWith(proc: ChildProcess, code: number | null, signal: string | null = null): boolean {
+  Object.assign(proc, { exitCode: code, signalCode: signal });
+  return proc.emit("exit", code, signal);
 }
 
 let mockProcess: ChildProcess;
 
-// Mock child_process.spawn and execFileSync.
+// Mock child_process.spawn and execFileSync. The shell that watches over a VM gets a process of its own.
 vi.mock("node:child_process", () => ({
-  spawn: vi.fn(() => mockProcess),
+  spawn: vi.fn((command: string) => (command === "sh" ? createMockProcess() : mockProcess)),
   execFileSync: vi.fn(() => "QEMU version 8.0.0"),
 }));
 
@@ -37,7 +46,7 @@ const mockQmpDisconnect = vi.fn();
 let mockQmpIsConnected = true;
 
 vi.mock("../../src/qmp/client.js", () => ({
-  QmpClient: vi.fn().mockImplementation(() => {
+  QmpClient: vi.fn(function () {
     const emitter = new EventEmitter();
     return Object.assign(emitter, {
       connect: mockQmpConnect,
@@ -55,16 +64,18 @@ const mockTempInit = vi.fn().mockResolvedValue("/tmp/qemu-mcp-test");
 const mockTempCreateVmDir = vi.fn().mockResolvedValue("/tmp/qemu-mcp-test/vm");
 const mockTempGetSocketPath = vi.fn().mockReturnValue("/tmp/qemu-mcp-test/vm/qmp.sock");
 const mockTempRemoveVmDir = vi.fn().mockResolvedValue(undefined);
-const mockTempCleanup = vi.fn().mockResolvedValue(undefined);
+const mockTempCleanup = vi.fn();
 
 vi.mock("../../src/utils/temp.js", () => ({
-  TempManager: vi.fn().mockImplementation(() => ({
-    init: mockTempInit,
-    createVmDir: mockTempCreateVmDir,
-    getSocketPath: mockTempGetSocketPath,
-    removeVmDir: mockTempRemoveVmDir,
-    cleanup: mockTempCleanup,
-  })),
+  TempManager: vi.fn(function () {
+    return {
+      init: mockTempInit,
+      createVmDir: mockTempCreateVmDir,
+      getSocketPath: mockTempGetSocketPath,
+      removeVmDir: mockTempRemoveVmDir,
+      cleanup: mockTempCleanup,
+    };
+  }),
 }));
 
 // Mock generateVmId to return predictable IDs.
@@ -81,6 +92,14 @@ vi.mock("../../src/utils/logger.js", () => ({
   error: vi.fn(),
 }));
 
+// A folder with the files the VMs below are given.
+const files = realpathSync(mkdtempSync(path.join(os.tmpdir(), "vm-files-")));
+const disk = path.join(files, "disk.qcow2");
+const kernel = path.join(files, "vmlinuz");
+writeFileSync(disk, "");
+writeFileSync(kernel, "");
+afterAll(() => rmSync(files, { recursive: true }));
+
 // Mock config with sensible defaults.
 vi.mock("../../src/config/index.js", () => ({
   getConfig: vi.fn(() => ({
@@ -88,6 +107,8 @@ vi.mock("../../src/config/index.js", () => ({
     httpPort: 3000,
     qemuBinaryDir: "",
     vmTempDir: "/tmp",
+    vmFilesDir: files,
+    allowSemihosting: false,
     maxVms: 3,
     qmpTimeoutMs: 30000,
     consoleBufferLines: 100,
@@ -112,7 +133,9 @@ describe("VmManager", () => {
     vmIdCounter = 0;
     mockProcess = createMockProcess();
     mockQmpConnect.mockResolvedValue(undefined);
-    mockQmpExecute.mockResolvedValue({});
+    mockQmpExecute.mockImplementation(async (command: string) =>
+      command === "query-named-block-nodes" ? [] : {},
+    );
     mockQmpDisconnect.mockResolvedValue(undefined);
     mockQmpIsConnected = true;
 
@@ -160,13 +183,13 @@ describe("VmManager", () => {
     it("should include disk image args when diskImage is set", async () => {
       await manager.createVm({
         ...DEFAULT_CONFIG,
-        diskImage: "/path/to/disk.qcow2",
+        diskImage: disk,
       });
 
       expect(spawn).toHaveBeenCalledWith(
         expect.any(String),
         expect.arrayContaining([
-          "-drive", "file=/path/to/disk.qcow2,format=qcow2,if=virtio",
+          "-drive", `file=${disk},format=qcow2,if=virtio`,
           "-snapshot",
         ]),
         expect.any(Object)
@@ -176,14 +199,14 @@ describe("VmManager", () => {
     it("should include kernel args when kernel is set", async () => {
       await manager.createVm({
         ...DEFAULT_CONFIG,
-        kernel: "/path/to/vmlinuz",
+        kernel,
         kernelArgs: "console=ttyS0",
       });
 
       expect(spawn).toHaveBeenCalledWith(
         expect.any(String),
         expect.arrayContaining([
-          "-kernel", "/path/to/vmlinuz",
+          "-kernel", kernel,
           "-append", "console=ttyS0",
         ]),
         expect.any(Object)
@@ -226,7 +249,7 @@ describe("VmManager", () => {
       // Simulate process exit after quit.
       mockQmpExecute.mockImplementation(async (cmd: string) => {
         if (cmd === "quit") {
-          setTimeout(() => (mockProcess as any).emit("exit", 0, null), 10);
+          setTimeout(() => exitWith(mockProcess, 0), 10);
         }
         return {};
       });
@@ -240,6 +263,7 @@ describe("VmManager", () => {
 
     it("should remove the VM from tracking after destroy", async () => {
       const vm = await manager.createVm(DEFAULT_CONFIG);
+      exitWith(mockProcess, 0);
       await manager.destroyVm(vm.id);
 
       expect(() => manager.getVm(vm.id)).toThrow(/not found/);
@@ -382,7 +406,7 @@ describe("VmManager", () => {
       // Simulate process exit on quit.
       mockQmpExecute.mockImplementation(async (cmd: string) => {
         if (cmd === "quit") {
-          setTimeout(() => (mockProcess as any).emit("exit", 0, null), 10);
+          setTimeout(() => exitWith(mockProcess, 0), 10);
         }
         return {};
       });
