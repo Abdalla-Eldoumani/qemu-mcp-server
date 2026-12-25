@@ -36,6 +36,10 @@ function hasQemu(binary: string): boolean {
   }
 }
 
+function hasStopped(vm: VmInstance): boolean {
+  return vm.state === "shutdown" || vm.state === "crashed";
+}
+
 // How long to wait between QMP socket connection retries.
 const QMP_RETRY_DELAY_MS = 200;
 
@@ -367,9 +371,22 @@ export class VmManager {
     return rows.slice(-(lines ?? rows.length));
   }
 
+  // Find text in the rows printed since the last input, so a prompt from before it doesn't count.
+  // Returns an index into getConsoleOutput(), or -1.
+  findOnConsole(vmId: string, text: string): number {
+    const vm = this.requireVm(vmId);
+    const from = vm.inputRow - vm.consoleDropped;
+    return this.getConsoleOutput(vmId).findIndex((row, i) => i >= from && row.includes(text));
+  }
+
+  // Whether the VM can still print anything.
+  isAlive(vmId: string): boolean {
+    return !hasStopped(this.requireVm(vmId));
+  }
+
   // Write text to the VM's serial console stdin.
   sendConsoleInput(vmId: string, text: string): void {
-    this.requireVm(vmId);
+    const vm = this.requireVm(vmId);
     const proc = this.processes.get(vmId);
 
     if (!proc?.stdin?.writable) {
@@ -378,6 +395,9 @@ export class VmManager {
       );
     }
 
+    // The row being typed on belongs to the past as well.
+    const typingOn = cleanRow(vm.consoleTail) ? 1 : 0;
+    vm.inputRow = vm.consoleDropped + vm.consoleBuffer.length + typingOn;
     proc.stdin.write(text);
   }
 
