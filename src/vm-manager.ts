@@ -89,7 +89,7 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const { maxVms, qemuBinaryDir, consoleBufferLines } = getConfig();
+    const { maxVms, qemuBinaryDir, qmpTimeoutMs, consoleBufferLines } = getConfig();
 
     if (this.vms.size >= maxVms) {
       throw new Error(
@@ -199,18 +199,13 @@ export class VmManager {
     });
 
     // Wait for QMP socket to become available.
-    const qmpClient = new QmpClient(socketPath);
+    const qmpClient = new QmpClient(socketPath, qmpTimeoutMs);
+    qmpClient.on("error", (err: Error) => {
+      logger.warn("Unreadable message from QEMU.", { vmId, error: err.message });
+    });
     await this.waitForQmp(qmpClient, vmId);
 
     this.qmpClients.set(vmId, qmpClient);
-
-    // Handle QMP connection drops.
-    qmpClient.on("close", () => {
-      const vm = this.vms.get(vmId);
-      if (vm && vm.state === "running") {
-        logger.warn("QMP connection closed while VM was running.", { vmId });
-      }
-    });
 
     instance.state = "running";
     logger.info("VM created and running.", { vmId, pid: instance.pid });
