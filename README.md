@@ -1,161 +1,103 @@
 # qemu-mcp-server
 
-[![npm](https://img.shields.io/npm/v/qemu-mcp-server)](https://www.npmjs.com/package/qemu-mcp-server)
+qemu-mcp-server lets an AI assistant run virtual machines. It can boot one, type on its console, pause it, read what's in it, and put it back the way it was a minute ago.
 
-An MCP server that gives AI agents direct control over QEMU virtual machines.
+![The assistant's calls on the left, the VM's console on the right. A kernel boots to its prompt, gets paused so its registers can be read, and has a snapshot taken. A file is made. Loading the snapshot makes the file disappear.](docs/aeos.gif)
 
-Create, boot, snapshot, inspect, and destroy VMs through standard MCP tool calls. The server manages QEMU processes and communicates through QMP (QEMU Machine Protocol).
+The kernel in the recording is [AEOS](https://github.com/Abdalla-Eldoumani/aeos), which I also wrote. It's one real run. I only added the pauses between calls so you can read them.
 
-## Quick start
+## Try it
 
-### 1. Install QEMU
-
-```bash
-# Ubuntu/Debian
-sudo apt install qemu-system-arm qemu-system-x86
-
-# Fedora
-sudo dnf install qemu-system-aarch64 qemu-system-x86
-
-# macOS
-brew install qemu
-
-# Windows -- use WSL (see "Windows support" below)
-```
-
-### 2. Install the server
+You need Node 20 or newer, and QEMU.
 
 ```bash
-npm install -g qemu-mcp-server
+sudo apt install qemu-system-arm qemu-system-x86 qemu-utils    # Debian, Ubuntu
+sudo dnf install qemu-system-aarch64 qemu-system-x86 qemu-img  # Fedora
+brew install qemu                                              # macOS
 ```
 
-Or run without installing:
-```bash
-npx qemu-mcp-server
-```
+Then add the server to your MCP client. Claude Desktop and Cursor both take this in their config file.
 
-Or from source:
-```bash
-git clone https://github.com/Abdalla-Eldoumani/qemu-mcp-server
-cd qemu-mcp-server
-npm install && npm run build
-```
-
-The server checks for QEMU on startup and tells you exactly what to install if anything is missing.
-
-### 3. Connect your AI client
-
-**Claude Desktop** -- add to your MCP config:
-```json
-{
-  "mcpServers": {
-    "qemu": {
-      "command": "qemu-mcp-server"
-    }
-  }
-}
-```
-
-**Cursor** -- add to `.cursor/mcp.json`:
 ```json
 {
   "mcpServers": {
     "qemu": {
       "command": "npx",
-      "args": ["qemu-mcp-server"]
+      "args": ["-y", "qemu-mcp-server"]
     }
   }
 }
 ```
 
-**Claude Code**:
-```bash
-claude mcp add qemu -- npx qemu-mcp-server
+In Claude Code it's `claude mcp add qemu -- npx -y qemu-mcp-server`. On Windows it has to run inside WSL, and [docs/setup.md](docs/setup.md) shows how.
+
+Now ask for this.
+
+> Create an x86_64 VM with 128MB of memory and tell me what you see on the console.
+
+There's nothing on that machine to boot, so you get to watch the BIOS look for something.
+
+```
+SeaBIOS (version 1.16.3-debian-1.16.3-2)
+Booting from Hard Disk...
+Boot failed: could not read the boot disk
+Booting from Floppy...
+Boot failed: could not read the boot disk
+Booting from DVD/CD...
+Boot failed: Could not read from CDROM (code 0003)
+No bootable device.
 ```
 
-### 4. Try it
+To boot your own kernels and disk images, put them in one folder and tell the server where it is by adding `"env": { "VM_FILES_DIR": "/home/you/vms" }` next to `args`. After that you can ask for things like this.
 
-Ask your AI agent:
+> Boot kernel.elf with blank.qcow2 as its disk, pause it at the prompt, and tell me which function it's in.
 
-> "Create an aarch64 VM with 128MB of memory and tell me what you see on the console."
+## See it go back in time
 
-The agent will call `create_vm`, wait for output, read the console, and report back.
+Clone the repo, run `npm ci`, then `npm run demo`. It boots a [small guest](tests/fixtures/guest/main.c) that counts how often Enter gets pressed, takes a snapshot at 1, lets it reach 3, and loads the snapshot.
 
-## What agents can do
-
-**Create and manage VMs**
-- `create_vm` -- Start a VM with specified architecture, memory, and disk/kernel
-- `destroy_vm` -- Stop and clean up a VM
-- `list_vms` -- See all running VMs
-
-**Control execution**
-- `pause_vm`, `resume_vm`, `reset_vm`, `shutdown_vm`
-
-**Snapshots** (requires a qcow2 disk image)
-- `save_snapshot`, `load_snapshot`, `delete_snapshot`, `list_snapshots`
-
-**Inspect state**
-- `get_vm_status`, `get_vm_info`, `read_console`, `dump_memory`
-
-**Run commands**
-- `send_console_input` -- Type into the serial console
-- `wait_for_console_output` -- Wait for expected text in output
-
-## Example: booting a Linux kernel
-
-If you have a Linux kernel image and root filesystem:
-
-> "Create an x86_64 VM with 512MB memory, disk image /path/to/rootfs.qcow2, and kernel /path/to/bzImage with kernel args 'console=ttyS0 root=/dev/vda'."
-
-The agent can then interact with the Linux system through the serial console using `send_console_input` and `wait_for_console_output`.
-
-## Windows support
-
-This server uses Unix sockets for QMP communication, so it does not run natively on Windows. Use WSL instead:
-
-1. Install WSL: `wsl --install` in PowerShell
-2. Install QEMU inside WSL: `sudo apt install qemu-system-arm qemu-system-x86`
-3. Install Node.js inside WSL
-4. Run the server inside WSL
-
-For Claude Desktop or Cursor on Windows, configure the MCP server to run through WSL:
-```json
-{
-  "mcpServers": {
-    "qemu": {
-      "command": "wsl",
-      "args": ["node", "/path/in/wsl/to/qemu-mcp-server/dist/index.js"]
-    }
-  }
-}
+```
+create_vm           guest.elf, 128 MB           fast-bee-4128
+send_console_input  Enter                       presses: 1
+save_snapshot       earlier                     157 ms
+send_console_input  Enter                       presses: 2
+send_console_input  Enter                       presses: 3
+read_memory         0x40081000                  0x0000000000000003
+load_snapshot       earlier                     83 ms
+read_memory         0x40081000                  0x0000000000000001
+send_console_input  Enter                       presses: 2
 ```
 
-## Configuration
+The guest prints the count itself. `read_memory` reads the same number out of its RAM, without asking it.
 
-All optional. Set via environment variables:
+## What the assistant gets
 
-| Variable | Default | What it does |
-|----------|---------|-------------|
-| TRANSPORT | stdio | "stdio" or "http" |
-| HTTP_PORT | 3000 | Port for HTTP transport |
-| QEMU_BINARY_DIR | (empty) | Custom path to QEMU binaries |
-| VM_TEMP_DIR | os.tmpdir() | Where to store sockets and temp files |
-| MAX_VMS | 10 | Max concurrent VMs |
-| QMP_TIMEOUT_MS | 30000 | Command timeout (ms) |
-| CONSOLE_BUFFER_LINES | 1000 | Console output buffer size per VM |
-| LOG_LEVEL | info | debug, info, warn, error |
+- `create_vm`, `destroy_vm` and `list_vms`, for ARM64 (`aarch64`) and `x86_64` machines
+- `read_console`, `send_console_input` and `wait_for_console_output`
+- `pause_vm`, `resume_vm`, `reset_vm` and `shutdown_vm`
+- `save_snapshot`, `load_snapshot`, `delete_snapshot` and `list_snapshots`, which need a qcow2 disk
+- `read_registers`, `read_memory` and `screenshot`
+- `get_vm_status` and `get_vm_info`
 
-## Supported architectures
+Each VM is one QEMU process. The server talks to it over QMP, which is QEMU's own JSON protocol on a Unix socket, and the guest's serial port is wired to the process's input and output.
 
-- aarch64 (ARM64)
-- x86_64
+## What it can touch on your machine
 
-## Requirements
+It runs QEMU as you. All VMs end when the server does, even if something kills it.
 
-- Node.js 18+ (20+ recommended)
-- QEMU installed and on PATH
-- Linux, macOS, or Windows with WSL
+It opens kernels and disk images from one folder, the one in `VM_FILES_DIR`, or the one it was started in. It never writes to them. A disk image can point at other files underneath it, and those have to be in the folder too. The reason is that the assistant can read back anything that gets loaded into a guest.
 
-## License
+A guest has no network unless the assistant asks for it. With it on, the guest can reach the internet, and also whatever is listening on your computer's localhost.
 
-MIT
+Some small kernels, AEOS included, use semihosting to read files. It lets the guest open any of your files and run commands as you, so the server refuses it until you set `ALLOW_SEMIHOSTING=true`. Only do that for a kernel you trust.
+
+There's an HTTP mode for running it on another machine. It only listens on localhost, turns away requests that come from web pages, and won't start on an open address without a token.
+
+## What it doesn't do yet
+
+- Snapshots go away with the VM. They live in the temporary file that catches the guest's disk writes.
+- It knows two machines, QEMU's `virt` with a Cortex-A53 and its `pc`.
+- It isn't a terminal. A program that redraws the whole screen, like a text editor, comes back as a pile of rows.
+- The tests only run on Linux, so I'm less sure about macOS.
+
+MIT licensed. The settings are in [docs/setup.md](docs/setup.md).
