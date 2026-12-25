@@ -237,6 +237,7 @@ export class QmpClient extends EventEmitter {
       if (isQmpError(msg)) {
         const err = new QmpCommandError(msg.error.class, msg.error.desc);
         this.rejectPending(err);
+        this.drainQueue();
         return;
       }
 
