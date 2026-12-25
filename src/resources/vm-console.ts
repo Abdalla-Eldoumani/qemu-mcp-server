@@ -1,5 +1,6 @@
 // Register the vm://{vmId}/console resource template.
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { newestRows } from "../utils/console.js";
 import type { VmManager } from "../vm-manager.js";
 
 // Expose the serial console output buffer as plain text.
@@ -16,7 +17,7 @@ export function registerVmConsoleResource(server: McpServer, vmManager: VmManage
           contents: [{
             uri: uri.href,
             mimeType: "text/plain",
-            text: lines.join("\n"),
+            text: newestRows(lines),
           }],
         };
       } catch (err) {
