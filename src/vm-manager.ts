@@ -1,11 +1,13 @@
 // Central VM manager. Spawns QEMU processes, connects QMP, tracks lifecycle.
 
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { QmpClient } from "./qmp/client.js";
 import { type VmConfig, type VmInstance, ARCH_CONFIG } from "./types.js";
 import { cleanRow, MAX_ROW_LENGTH } from "./utils/console.js";
+import { allowedFile } from "./utils/files.js";
 import { generateVmId } from "./utils/id.js";
 import { TempManager } from "./utils/temp.js";
 import * as logger from "./utils/logger.js";
@@ -34,6 +36,11 @@ function hasQemu(binary: string): boolean {
   } catch {
     return false;
   }
+}
+
+// A comma ends the value in a QEMU option and starts the next one, so a file name has to double it.
+function optionValue(file: string): string {
+  return file.replace(/,/g, ",,");
 }
 
 function hasStopped(vm: VmInstance): boolean {
@@ -86,7 +93,7 @@ export class VmManager {
 
   // Create and boot a new VM with the given config.
   async createVm(config: VmConfig): Promise<VmInstance> {
-    const { maxVms, qemuBinaryDir } = getConfig();
+    const { maxVms, qemuBinaryDir, vmFilesDir } = getConfig();
 
     if (this.listVms().filter((vm) => !hasStopped(vm)).length >= maxVms) {
       throw new Error(
@@ -96,6 +103,8 @@ export class VmManager {
     }
 
     const archConfig = ARCH_CONFIG[config.arch];
+    const kernel = config.kernel && allowedFile(config.kernel, vmFilesDir);
+    const diskImage = config.diskImage && allowedFile(config.diskImage, vmFilesDir);
 
     // Build the QEMU binary path and verify it exists.
     const binary = qemuBinaryDir
@@ -133,16 +142,17 @@ export class VmManager {
       "-smp", String(config.cpus || 1),
       "-nographic",
       "-serial", "mon:stdio",
-      "-qmp", `unix:${socketPath},server=on,wait=off`,
+      "-qmp", `unix:${optionValue(socketPath)},server=on,wait=off`,
+      "-S", // wait, so the disk's files can be checked before the guest runs
     ];
 
-    if (config.diskImage) {
-      args.push("-drive", `file=${config.diskImage},format=qcow2,if=virtio`);
+    if (diskImage) {
+      args.push("-drive", `file=${optionValue(diskImage)},format=qcow2,if=virtio`);
       args.push("-snapshot");
     }
 
-    if (config.kernel) {
-      args.push("-kernel", config.kernel);
+    if (kernel) {
+      args.push("-kernel", kernel);
     }
 
     if (config.kernelArgs) {
@@ -151,11 +161,13 @@ export class VmManager {
 
     let qemuSaid = "";
     try {
-      await this.tempManager.createVmDir(vmId);
+      const vmDir = await this.tempManager.createVmDir(vmId);
       logger.info("Spawning QEMU process.", { vmId, binary, arch: config.arch });
 
+      // In its own temp folder, so whatever it writes by a relative name goes away with it.
       const proc = spawn(binary, args, {
         stdio: ["pipe", "pipe", "pipe"],
+        cwd: vmDir,
       });
       this.processes.set(vmId, proc);
       instance.pid = proc.pid ?? 0;
@@ -176,6 +188,11 @@ export class VmManager {
       });
       this.qmpClients.set(vmId, qmpClient);
       await this.waitForQmp(qmpClient, proc);
+
+      if (diskImage) {
+        await this.checkDiskFiles(qmpClient, vmFilesDir);
+      }
+      await qmpClient.execute("cont");
     } catch (err) {
       // It never ran, so it shouldn't stay in the list or keep its place under the limit.
       const failed = hasStopped(instance);
@@ -237,6 +254,23 @@ export class VmManager {
       logger.info("QEMU process exited.", { vmId: vm.id, code, signal });
       this.qmpClients.get(vm.id)?.disconnect().catch(() => {});
     });
+  }
+
+  // A disk image can name other files to read underneath it. QEMU has opened them all by now, and
+  // the guest hasn't run yet.
+  private async checkDiskFiles(client: QmpClient, filesDir: string): Promise<void> {
+    const nodes = (await client.execute("query-named-block-nodes", { flat: true })) as Array<{
+      drv: string;
+      file: string;
+    }>;
+    for (const { drv, file } of nodes) {
+      if (drv === "file") {
+        // The overlay that -snapshot writes to is deleted as soon as it's open.
+        if (existsSync(file)) allowedFile(file, filesDir);
+      } else if (drv !== "qcow2" && drv !== "raw") {
+        throw new Error(`The disk image reads from ${file} through "${drv}". Only local files are allowed.`);
+      }
+    }
   }
 
   // Retry connecting the QMP client until the socket is ready.
