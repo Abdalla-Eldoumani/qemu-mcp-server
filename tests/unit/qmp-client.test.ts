@@ -99,6 +99,40 @@ describe("QmpClient", () => {
 
       await expect(connectPromise).rejects.toThrow(QmpConnectionError);
     });
+
+    it("gives up when no greeting arrives", async () => {
+      const client = new QmpClient("/tmp/test.sock", 5000);
+      const connectPromise = client.connect();
+
+      vi.advanceTimersByTime(5001);
+
+      await expect(connectPromise).rejects.toThrow(QmpConnectionError);
+      expect(mockSocket.destroy).toHaveBeenCalled();
+    });
+
+    // The first attempt nearly always comes before QEMU has made its socket.
+    it("leaves nothing behind after a failed attempt", async () => {
+      const client = new QmpClient("/tmp/test.sock");
+      const failed = client.connect();
+      mockSocket.emit("error", new Error("ENOENT"));
+      await expect(failed).rejects.toThrow(QmpConnectionError);
+
+      mockSocket = new MockSocket();
+      await performHandshake(client);
+      const events: unknown[] = [];
+      client.on("event", (event) => events.push(event));
+
+      const names = ["query-status", "query-cpus-fast", "query-block"];
+      const answers = names.map((name) => client.execute(name));
+      for (let i = 1; i <= names.length; i++) {
+        const { execute, id } = JSON.parse(mockSocket.write.mock.calls[i][0]);
+        sendFromQemu({ return: `answer to ${execute}`, id });
+      }
+      sendFromQemu({ event: "STOP", timestamp: { seconds: 1, microseconds: 0 } });
+
+      expect(await Promise.all(answers)).toEqual(names.map((name) => `answer to ${name}`));
+      expect(events).toHaveLength(1);
+    });
   });
 
   describe("command execution", () => {
@@ -172,6 +206,23 @@ describe("QmpClient", () => {
       await expect(execPromise).rejects.toThrow(QmpTimeoutError);
       await expect(execPromise).rejects.toThrow(/query-status/);
     });
+
+    it("doesn't hand a late reply to the next command", async () => {
+      const client = new QmpClient("/tmp/test.sock");
+      await performHandshake(client);
+      const lastSent = () => JSON.parse(mockSocket.write.mock.lastCall![0]).id;
+
+      const slow = client.execute("human-monitor-command", undefined, 5000);
+      const slowId = lastSent();
+      vi.advanceTimersByTime(5001);
+      await expect(slow).rejects.toThrow(QmpTimeoutError);
+
+      const next = client.execute("query-status");
+      sendFromQemu({ return: "saved", id: slowId });
+      sendFromQemu({ return: "running", id: lastSent() });
+
+      expect(await next).toBe("running");
+    });
   });
 
   describe("connection drop", () => {
@@ -242,6 +293,19 @@ describe("QmpClient", () => {
       sendFromQemu({ return: [{ cpu: 0 }], id: sent3.id });
       const result3 = await p3;
       expect(result3).toEqual([{ cpu: 0 }]);
+    });
+
+    it("goes on to the next command after one fails", async () => {
+      const client = new QmpClient("/tmp/test.sock");
+      await performHandshake(client);
+
+      const bad = client.execute("no-such-command");
+      const good = client.execute("query-status");
+      sendFromQemu({ error: { class: "CommandNotFound", desc: "not found" }, id: "1" });
+      await expect(bad).rejects.toThrow(/not found/);
+      sendFromQemu({ return: "running", id: "2" });
+
+      expect(await good).toBe("running");
     });
 
     it("rejects all queued commands when socket drops", async () => {
