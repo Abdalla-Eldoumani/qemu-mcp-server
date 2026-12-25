@@ -228,16 +228,15 @@ export class QmpClient extends EventEmitter {
     if (!this.socket) return;
 
     this.on("_message", (msg: unknown) => {
-      // Route responses to the pending command.
-      if (isQmpResponse(msg)) {
-        this.resolvePending(msg.return);
-        return;
-      }
-
-      if (isQmpError(msg)) {
-        const err = new QmpCommandError(msg.error.class, msg.error.desc);
-        this.rejectPending(err);
-        this.drainQueue();
+      if (isQmpResponse(msg) || isQmpError(msg)) {
+        // The reply to a command that timed out still arrives, and it isn't for the one waiting now.
+        if (msg.id !== undefined && msg.id !== this.pending?.id) return;
+        if (isQmpResponse(msg)) {
+          this.resolvePending(msg.return);
+        } else {
+          this.rejectPending(new QmpCommandError(msg.error.class, msg.error.desc));
+          this.drainQueue();
+        }
         return;
       }
 
