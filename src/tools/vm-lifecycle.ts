@@ -131,6 +131,7 @@ export function registerLifecycleTools(
   server.tool(
     "list_vms",
     "List all active virtual machines. Returns an array of VM objects with ID, state, architecture, memory, and process ID. Returns an empty array if no VMs exist.",
+    { readOnlyHint: true },
     async () => {
       try {
         const vms = vmManager.listVms();
