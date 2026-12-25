@@ -1,11 +1,16 @@
-// MCP tool definitions for VM inspection: status, info, console, registers, memory.
+// MCP tool definitions for VM inspection: status, info, console, registers, memory, display.
 
+import { readFile, rm } from "node:fs/promises";
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { newestRows } from "../utils/console.js";
 import type { VmManager } from "../vm-manager.js";
 
-// Register get_vm_status, get_vm_info, read_console, read_registers, and read_memory tools.
+// Largest picture a reply carries. The guest picks its own resolution.
+const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
+
+// Register get_vm_status, get_vm_info, read_console, read_registers, read_memory, and screenshot tools.
 export function registerInspectTools(
   server: McpServer,
   vmManager: VmManager,
@@ -212,5 +217,47 @@ export function registerInspectTools(
         `x /${params.count ?? 8}gx ${params.address}`,
         `Failed to read memory of VM ${params.vmId}`,
       ),
+  );
+
+  // Return the display as a picture.
+  server.tool(
+    "screenshot",
+    "Take a picture of a virtual machine's display. x86_64 VMs always have one, and aarch64 VMs have one when they were created with graphics on. For text output from the serial port, use read_console.",
+    {
+      vmId: z.string().describe("ID of the VM to look at"),
+    },
+    async (params) => {
+      try {
+        const vm = vmManager.getVm(params.vmId);
+        const file = path.join(path.dirname(vm.qmpSocketPath), "screen.png");
+        await vmManager.executeQmp(params.vmId, "screendump", { filename: file, format: "png" });
+        const picture = await readFile(file);
+        await rm(file);
+        if (picture.length > MAX_PICTURE_BYTES) {
+          throw new Error(`The picture is ${picture.length} bytes, more than a reply can carry.`);
+        }
+        return {
+          content: [
+            {
+              type: "image" as const,
+              data: picture.toString("base64"),
+              mimeType: "image/png",
+            },
+          ],
+        };
+      } catch (err) {
+        const message = (err as Error).message;
+        const hint = message.includes("'format'") ? " Pictures need QEMU 7.1 or newer." : "";
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `Failed to take a screenshot of VM ${params.vmId}: ${message}${hint}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    },
   );
 }
