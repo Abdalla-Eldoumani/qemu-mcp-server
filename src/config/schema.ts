@@ -6,6 +6,8 @@ export const configSchema = z.object({
   httpPort: z.coerce.number().int().min(1).max(65535).default(3000),
   qemuBinaryDir: z.string().default(""),
   vmTempDir: z.string().default(""), // empty means os.tmpdir()
+  vmFilesDir: z.string().default(""), // empty means the folder the server was started in
+  allowSemihosting: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   maxVms: z.coerce.number().int().min(1).max(100).default(10),
   qmpTimeoutMs: z.coerce.number().int().min(1000).max(300000).default(30000),
   consoleBufferLines: z.coerce
