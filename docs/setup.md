@@ -32,7 +32,7 @@ The server doesn't write to it. Whatever the guest writes, and the snapshots, go
 Start it there in HTTP mode, and leave it on localhost.
 
 ```bash
-TRANSPORT=http VM_FILES_DIR=~/vms npx -y github:Abdalla-Eldoumani/qemu-mcp-server
+TRANSPORT=http VM_FILES_DIR=~/vms npx -y qemu-mcp-server
 ```
 
 Then forward the port with `ssh -L 3000:localhost:3000 that-machine` and connect your client to `http://localhost:3000/mcp`. SSH does the encryption and decides who gets in.
